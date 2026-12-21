@@ -57,7 +57,7 @@ class _File:
     fetched: Fetched
     folder: str  # the candidate's own
     source: str
-    link: str | None  # what the steps of a search job see as job.url
+    link: str  # what the steps see as job.url
     label: str  # how the log names it
     page: str | None = None  # the candidate's link; None for a source with only `fetch`
     ran: list[str] = field(default_factory=list)  # the steps so far; the next one is steps[len(ran)]
@@ -155,8 +155,7 @@ class Pipeline:
 
     def _finish(self, file: _File, job: Job, limits: dict[str, int]) -> Fetched:
         """Run the steps a file still has to go through, and the last checks. Raises _Rejected when a step says no."""
-        if job.search:
-            job = replace(job, url=file.link)
+        job = replace(job, url=file.link)
         for name, step in self.steps[len(file.ran):]:
             log.debug("Job %s: running step %s", job.id, name)
             who = f"the step {name!r}"
