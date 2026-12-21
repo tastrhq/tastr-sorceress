@@ -139,11 +139,12 @@ it. Of the results within 10 seconds (or 5 %) of the track's length, it prefers 
 "Topic" channel, VEVO, or the artist's own channel), then one naming the artist, then one that isn't a lyric video,
 then the closest length. When no result is that close, the job fails rather than saving the wrong version: add
 words or a link and send it again. Without a known length it takes the first result with the title in it (an
-official upload first). Then it scores the best song and the video that rule picked out of 100 (title 50, artist 30,
-length 20, a little less for a lyric video) and takes the song unless the video scores at least 12 points more.
-YouTube Music's results carry a title but no length or channel, so what isn't known is left out of a song's score
-rather than counted against it; a song with no length is not held to the track's, and the site checks the audio when
-it arrives. The link it picks passes the allowlist like any other.
+official upload first). Then, because YouTube Music's results carry only a title and a link, it looks up the best song's own page (at most two
+songs per job; a song whose title lacks the wanted title is not looked up) to learn its length, channel and artist, and
+runs the same rules again. A song whose length is unknown, when the track's length is known, or that doesn't name the
+artist in its title, channel, uploader or artist field, when an artist was given, is not used. If the lookup fails it
+uses the video pick. Last it scores the song and that video out of 100 (title 50, artist 30, length 20, a little less
+for a lyric video) and takes the song unless the video scores at least 12 points more. The link it picks passes the allowlist like any other.
 
 ### What always holds
 

@@ -37,8 +37,8 @@ By default, with no config file:
   to private or local addresses (yt-dlp may follow the music sites' redirects to their media hosts), no open ports.
 - It fetches with the built-in `yt-dlp` source only, limited to the extractors for allowlisted sites (never the
   generic extractor), with no postprocessors and no ffmpeg. A search job (no link) runs yt-dlp's YouTube Music
-  song search (music.youtube.com/search, one extra request) and then its YouTube video search, with YouTube's extractors only, never
-  fetching a result's page, and the link it picks then goes through the allowlist like any other. yt-dlp plugins stay off (`YTDLP_NO_PLUGINS`), whatever
+  song search (music.youtube.com/search) and then its YouTube video search, with YouTube's extractors only, and looks up
+  the page of at most two song results (their own links, through the same guard) to check their length and artist, and the link it picks then goes through the allowlist like any other. yt-dlp plugins stay off (`YTDLP_NO_PLUGINS`), whatever
   the config says.
 - Nothing is kept but the key.
 - The default image has no ffmpeg; a person who wants the `convert` step builds their own image (`examples/`).

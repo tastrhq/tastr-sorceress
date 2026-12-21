@@ -1,10 +1,9 @@
 """Finding a song on YouTube by its title and artist, for a job that has no link (docs/api.md, "search" jobs).
 
-The search asks two lists, with only YouTube's extractors loaded and without fetching any result's page: first
-YouTube Music's song results (yt-dlp's `youtube:music:search_url` extractor on music.youtube.com/search?q=...#songs),
-which are mostly the label's own uploads, then the plain YouTube video search (`ytsearch`). One extra request per job;
-if YouTube Music fails or has nothing, the video search alone decides, as it always did. It logs each result, and
-picks one:
+The search asks two lists, with only YouTube's extractors loaded: first YouTube Music's song results (yt-dlp's
+`youtube:music:search_url` extractor on music.youtube.com/search?q=...#songs), which are mostly the label's own uploads,
+then the plain YouTube video search (`ytsearch`). If YouTube Music fails or has nothing, the video search alone
+decides, as it always did. It logs each result, and picks one:
 
 - its link passes the allowlist (both this helper's and the site's), and it isn't live or longer than the limit;
 - it isn't another version of the song: a title with a word such as live, remix, cover, karaoke, instrumental,
@@ -17,13 +16,15 @@ picks one:
 - without a length, the first result whose title has the song's title in it (an official upload first), else the
   first result.
 
-Both lists go through the same rules above. Then the best song and the video that rule picks are each scored out
-of 100: title 50 (its words found in the result's title, a little less for extra words), artist 30 (named in the title
-or channel), length 20 (how close to the track's length), and 5 less for a lyric video. A video is taken over the song
-only when it scores VIDEO_LEAD points more. YouTube Music's flat results carry a title and a link but no length or
-channel, so what a result doesn't tell is left out of its score (and out of the 100) instead of counting against it.
-A song with no length is not held to the track's length here; the site checks the audio when it arrives.
-(Version words are not a penalty but a skip, as above.)
+Both lists go through the rules above. A flat song result has only a title and a link (no length, channel or
+artist), so the best songs by title are looked up once each (`extract_info` on the song's own link, at most LOOKUPS per
+job, only for a song whose title has the wanted title's words in it): the length, channel, uploader, artist, title and
+live status found are merged in, and the song goes through the same rules again, with the logged reason when it is
+dropped. Nothing unknown counts for a song: with a length to match it must have one, near the track's; with an artist
+to match, its title, channel, uploader or artist field must name one. If a lookup fails, the video pick is used. A song
+that passed is then scored with the video the video rules pick, out of 100: title 50, artist 30, length 20 (how close
+to the track's), and 5 less for a lyric video. A video is taken over the song only when it scores VIDEO_LEAD points
+more. (Version words are not a penalty but a skip, as above.)
 
 The site checks what was picked again when the audio arrives, so a find that may be another song waits for the
 person there.
@@ -51,6 +52,7 @@ _WORD = re.compile(r"[\w']+")
 # Words in a result's title that mark another version than the song's (checked as whole words or phrases)
 OTHER_VERSIONS = ("live", "remix", "cover", "karaoke", "instrumental", "acoustic", "sped up", "slowed", "nightcore",
                   "8d", "reverb", "mashup", "bootleg", "demo", "reaction", "tutorial", "full album")
+LOOKUPS = 2  # song pages looked up per job
 VIDEO_LEAD = 12  # a video must score this many points (of 100) more than the best song to be taken over it
 LYRIC_PENALTY = 5
 MUSIC_SEARCH = "https://music.youtube.com/search?q={}#songs"
@@ -175,6 +177,14 @@ def _artists(hints: dict[str, Any]) -> list[str]:
     return [n for n in (_fold(p).replace(" ", "") for p in parts) if len(n) >= 2]
 
 
+def _credited(entry: dict[str, Any]) -> str:
+    """Everything a result says about who made it: title, channel, uploader and artist fields."""
+    artists = entry.get("artists")
+    parts = [entry.get("title"), entry.get("channel"), entry.get("uploader"), entry.get("artist"),
+             *(artists if isinstance(artists, list) else [])]
+    return " ".join(str(p) for p in parts if p)
+
+
 def _channel(entry: dict[str, Any]) -> str:
     return str(entry.get("channel") or entry.get("uploader") or "")
 
@@ -187,7 +197,7 @@ def official(entry: dict[str, Any], hints: dict[str, Any]) -> bool:
 
 
 def _names_artist(entry: dict[str, Any], hints: dict[str, Any]) -> bool:
-    hay = _fold(f"{entry.get('title') or ''} {_channel(entry)}").replace(" ", "")
+    hay = _fold(_credited(entry)).replace(" ", "")
     return any(n in hay for n in _artists(hints))
 
 
@@ -212,8 +222,8 @@ def _slack(target: float) -> float:
 
 def score(entry: dict[str, Any], hints: dict[str, Any]) -> float:
     """How well a result fits, 0 to 100: title 50, artist 30, length 20, less 5 for a lyric video. A part the result
-    doesn't tell (a flat YouTube Music song has no channel or length) or the job doesn't ask (no artist, no length) is
-    left out of the points and of the total, so the rest is scaled to 100."""
+    doesn't tell or the job doesn't ask (no artist, no length) is left out of the points and of the total, so the rest
+    is scaled to 100. (A song only gets here after its own lookup, which tells its length and channel.)"""
     wanted = _words(hints.get("title"))
     have = _words(entry.get("title"))
     possible = 50.0
@@ -221,9 +231,9 @@ def score(entry: dict[str, Any], hints: dict[str, Any]) -> float:
     known = wanted | _words(hints.get("artist")) | _words(hints.get("words"))
     points -= min(10.0, 2.0 * len(have - known))  # "(Official Video) [HD]" and the like
     names = _artists(hints)
-    if names and _channel(entry):
+    if names and _credited(entry) != str(entry.get("title") or ""):  # something besides the title to go by
         possible += 30
-        hay = _fold(f"{entry.get('title') or ''} {_channel(entry)}").replace(" ", "")
+        hay = _fold(_credited(entry)).replace(" ", "")
         points += 30.0 * sum(n in hay for n in names) / len(names)
     target, length = hints.get("duration_s"), entry.get("duration")
     if isinstance(target, (int, float)) and target > 0 and isinstance(length, (int, float)):
@@ -234,29 +244,80 @@ def score(entry: dict[str, Any], hints: dict[str, Any]) -> float:
     return round(100.0 * max(0.0, points) / possible, 1)
 
 
-def choose(songs: list[Any], videos: list[Any], hints: dict[str, Any], limits: dict[str, int],
-           server_hosts: Iterable[str] | None) -> str:
-    """The link to fetch from YouTube Music's song results and the video results. Raises FetchFailed."""
-    target = hints.get("duration_s")
-    usable = _screen(songs, hints, limits, server_hosts, "Song result")
-    if isinstance(target, (int, float)) and target > 0:
-        near = []
-        for link, entry in usable:  # a song that does tell its length is held to the track's
-            length = entry.get("duration")
-            if isinstance(length, (int, float)) and abs(length - target) > _slack(target):
-                log.info("Song %s: skipped, %s is not near the track's %s", link, clock(length), clock(target))
-            else:
-                near.append((link, entry))
-        usable = near
+DETAIL_FIELDS = ("title", "duration", "channel", "uploader", "artist", "artists", "live_status", "is_live")
+
+
+def _song_details(link: str, flat: dict[str, Any], lookup) -> dict[str, Any] | None:
+    """The flat song result with what its own page tells (length, channel, artist, uploader, title, live status)
+    merged in; None when the lookup fails."""
     try:
-        video = pick(videos, hints, limits, server_hosts, announce=not usable)
+        info = lookup(link)
+    except Exception as e:
+        log.info("Song %s: the lookup failed (%s)", link, clean_detail(str(e))[:200])
+        return None
+    if not isinstance(info, dict) or info.get("_type") in ("playlist", "multi_video") or "entries" in info:
+        log.info("Song %s: the lookup gave no single track", link)
+        return None
+    merged = {**flat, **{k: info[k] for k in DETAIL_FIELDS if info.get(k) is not None}}
+    merged["url"], merged["webpage_url"] = link, link  # the link the search gave, already through the allowlist
+    return merged
+
+
+def _song_problem(entry: dict[str, Any], hints: dict[str, Any]) -> str | None:
+    """Why a looked-up song can't be used. Nothing unknown counts in its favour: with a length to match its length
+    must be known and near, with an artist to match the artist must be named."""
+    target, length = hints.get("duration_s"), entry.get("duration")
+    if isinstance(target, (int, float)) and target > 0:
+        if not isinstance(length, (int, float)):
+            return "it has no length to compare with the track's"
+        if abs(length - target) > _slack(target):
+            return f"{clock(length)} is not near the track's {clock(target)}"
+    names = _artists(hints)
+    if names and not any(n in _fold(_credited(entry)).replace(" ", "") for n in names):
+        return "it doesn't name the artist"
+    return None
+
+
+def _pick_song(songs: list[Any], hints: dict[str, Any], limits: dict[str, int], server_hosts: Iterable[str] | None,
+               lookup) -> tuple[str, dict[str, Any]] | None:
+    """The first of the best songs, by title, that passes every rule once its own page has been looked up (at most
+    LOOKUPS pages). None when there is none, or a lookup fails."""
+    usable = _screen(songs, hints, limits, server_hosts, "Song result")
+    wanted = _words(hints.get("title"))
+    titled = []
+    for link, entry in usable:
+        if wanted <= _words(entry.get("title")):
+            titled.append((link, entry))
+        else:
+            log.info("Song %s: not looked up, %r doesn't have the song's title in it", link, entry.get("title"))
+    titled.sort(key=lambda t: -score(t[1], hints))  # stable: YouTube Music's own order among equals
+    for link, flat in titled[:LOOKUPS]:
+        entry = _song_details(link, flat, lookup)
+        if entry is None:
+            return None  # a failed lookup: the video search decides
+        if not _screen([entry], hints, limits, server_hosts, "Song details"):
+            continue
+        problem = _song_problem(entry, hints)
+        if problem:
+            log.info("Song %s: skipped, %s", link, problem)
+            continue
+        return link, entry
+    return None
+
+
+def choose(songs: list[Any], videos: list[Any], hints: dict[str, Any], limits: dict[str, int],
+           server_hosts: Iterable[str] | None, lookup) -> str:
+    """The link to fetch from YouTube Music's song results and the video results. `lookup(link)` gives a song's own
+    details. Raises FetchFailed."""
+    song = _pick_song(songs, hints, limits, server_hosts, lookup)
+    try:
+        video = pick(videos, hints, limits, server_hosts, announce=song is None)
     except FetchFailed:
-        if not usable:
+        if song is None:
             raise
         video = None
-    if not usable:
+    if song is None:
         return video[0]
-    song = max(usable, key=lambda t: score(t[1], hints))  # max() keeps the first of equals: YouTube Music's own order
     song_score = score(song[1], hints)
     if video is None:
         log.info("Picked the song %s: %s, scoring %.0f; no video result fits", song[0], song[1].get("title"), song_score)
@@ -293,13 +354,21 @@ def find_song(hints: dict[str, Any], limits: dict[str, int], *, server_hosts: It
         except Exception as e:  # YouTube Music failing never fails the job: the video search below still runs
             log.info("YouTube Music's songs are not available (%s); using the video search alone", clean_detail(str(e))[:200])
         log.info("YouTube Music gave %d song%s", len(songs), "" if len(songs) == 1 else "s")
+        video_error = None
         try:
             found = ydl.extract_info(f"ytsearch{results}:{query}", download=False)
         except DownloadError as e:
             if not songs:
                 raise FetchFailed(map_error(str(e)), clean_detail(str(e))) from None
-            log.info("The video search failed (%s); using the songs alone", clean_detail(str(e))[:200])
+            video_error = FetchFailed(map_error(str(e)), clean_detail(str(e)))
+            log.info("The video search failed (%s); only a song can be used", clean_detail(str(e))[:200])
             found = None
-    entries = list((found or {}).get("entries") or [])
-    log.info("The video search gave %d result%s", len(entries), "" if len(entries) == 1 else "s")
-    return choose(songs[:results], entries, hints, limits, server_hosts)
+        entries = list((found or {}).get("entries") or [])
+        log.info("The video search gave %d result%s", len(entries), "" if len(entries) == 1 else "s")
+        try:
+            return choose(songs[:results], entries, hints, limits, server_hosts,
+                          lambda link: ydl.extract_info(link, download=False))
+        except FetchFailed:
+            if video_error:
+                raise video_error from None
+            raise
