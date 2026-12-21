@@ -275,6 +275,53 @@ def test_a_link_off_the_allowlist_is_never_fetched(tmp_path):
     assert e.value.reason == "not_allowed" and src.fetched == []
 
 
+def swap_file(folder, outside):
+    os.remove(os.path.join(folder, "audio.mp3"))
+    os.symlink(os.path.join(outside, "audio.mp3"), os.path.join(folder, "audio.mp3"))
+
+
+def swap_folder(folder, outside):
+    os.remove(os.path.join(folder, "audio.mp3"))
+    os.rmdir(folder)
+    os.symlink(outside, folder)
+
+
+@pytest.mark.parametrize("change,reason,detail", [
+    (swap_file, "error", "outside the job's folder"),
+    (swap_folder, "error", "outside the job's folder"),
+    (lambda folder, outside: os.remove(os.path.join(folder, "audio.mp3")), "error", "does not exist"),
+    (lambda folder, outside: write(folder, data=b"x" * 1001), "too_big", "1001 bytes"),
+])
+def test_the_file_is_checked_after_the_sources_own_clean_up(tmp_path, change, reason, detail):
+    outside, work = tmp_path / "outside", tmp_path / "work"
+    outside.mkdir()
+    work.mkdir()
+    write(str(outside), data=b"sor_secret")
+
+    class CleansUp(Offers):
+        def candidates(self, job, log):
+            try:
+                yield from super().candidates(job, log)
+            finally:
+                change(self.folders[0], str(outside))
+
+    src = CleansUp("a", "b")
+    with pytest.raises(FetchFailed, match=detail) as e:
+        pipe(src, steps=[Judge()]).run(job(), str(work))
+    assert e.value.reason == reason and src.fetched == ["a"]
+
+
+def test_the_size_sent_is_the_one_after_the_sources_own_clean_up(tmp_path):
+    class Trims(Offers):
+        def candidates(self, job, log):
+            try:
+                yield from super().candidates(job, log)
+            finally:
+                write(self.folders[0], data=b"x" * 40)
+
+    assert pipe(Trims("a")).run(job(), str(tmp_path)).size == 40
+
+
 def test_a_candidates_file_must_be_in_its_own_folder_and_small_enough(tmp_path):
     class Mixes(Offers):
         def fetch_candidate(self, candidate, job, workdir, log):

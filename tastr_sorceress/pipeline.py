@@ -15,8 +15,9 @@ candidate, and for a fallback:
 - every plugin call runs under the private-address guard, except for the hosts in [network] local_hosts;
 - every candidate has a folder of its own in the job's folder, and every file a plugin hands back must be a regular file
   inside it (so no plugin can make the helper upload a file from elsewhere on the machine), no bigger than max_bytes;
-- after the last step, the file is checked again: size against max_bytes, length against max_seconds when it is
-  known, and the type against the types the site takes;
+- after the last step, and after a source's own clean-up, the file is checked again: that it is a regular file in its
+  folder, its size against max_bytes, its length against max_seconds when it is known, and its type against the types the
+  site takes. No plugin code runs between that and the upload;
 - the info sent to the site keeps only the fields of docs/api.md, plus `source` and `steps`. For a
   search job its `webpage_url` is the candidate's own link, the one that was fetched, whatever a plugin says.
 
@@ -135,8 +136,10 @@ class Pipeline:
         """Fetch one job's audio into `workdir` and return the checked file, ready to upload. `lease_s` is how long the
         job is the helper's from now on; None means there is no such limit."""
         limits = dict(job.limits)  # the checks use this copy, so a plugin that changes job.limits changes nothing
+        workdir = os.path.realpath(workdir)  # resolved now, before a plugin could put a link in its place
         hunt = _Hunt(job.id, None if lease_s is None else self.clock() + lease_s / 2)
         held: _File | None = None
+        accepted: _File | None = None
         files = self._files(job, workdir, limits, hunt)
         try:
             while True:
@@ -150,7 +153,9 @@ class Pipeline:
                 if file is None:
                     break
                 try:
-                    return self._finish(file, job, limits)
+                    self._run_steps(file, job, limits)
+                    accepted = file
+                    break
                 except _Rejected as e:
                     log.info("Job %s: dropped %s: %s", job.id, file.label, e.reason)
                     hunt.note(e.reason)
@@ -159,13 +164,16 @@ class Pipeline:
                     else:
                         shutil.rmtree(file.folder, ignore_errors=True)
         finally:
-            files.close()
+            files.close()  # may run a source's own clean-up code, so the last checks come after it
             self.search.forget()
+        if accepted is not None:
+            return self._finish(accepted, job, limits)
         while held is not None:
             log.warning("Job %s: nothing better turned up; using %s after all", job.id, held.label)
             # Checked when the step gave it, and again now: other plugins have run since.
             held.fetched = check_file(held.fetched, held.folder, limits, f"the step {held.ran[-1]!r}")
             try:
+                self._run_steps(held, job, limits)
                 return self._finish(held, job, limits)
             except _Rejected as e:  # by a later step, which may have a fallback of its own
                 log.info("Job %s: dropped %s: %s", job.id, held.label, e.reason)
@@ -175,8 +183,8 @@ class Pipeline:
 
     # --- the steps -----------------------------------------------------------
 
-    def _finish(self, file: _File, job: Job, limits: dict[str, int]) -> Fetched:
-        """Run the steps a file still has to go through, and the last checks. Raises _Rejected when a step says no."""
+    def _run_steps(self, file: _File, job: Job, limits: dict[str, int]) -> None:
+        """Run the steps a file still has to go through. Raises _Rejected when one says no."""
         job = replace(job, url=file.link)
         for name, step in self.steps[len(file.ran):]:
             log.debug("Job %s: running step %s", job.id, name)
@@ -190,7 +198,10 @@ class Pipeline:
             file.add_warnings(name, given, fetched)  # `given` too: a step may add to it and return a new Fetched
             file.fetched = check_file(fetched, file.folder, limits, who)
             file.ran.append(name)
-        fetched = check_output(file.fetched, limits)
+
+    def _finish(self, file: _File, job: Job, limits: dict[str, int]) -> Fetched:
+        """The last checks, and the file as it is sent. No plugin code may run after this."""
+        fetched = check_output(check_file(file.fetched, file.folder, limits, "the pipeline"), limits)
         info = pick_info(fetched.info)
         info["webpage_url"] = self._page(file, info, job)
         info["source"] = file.source
@@ -400,9 +411,8 @@ def check_file(fetched: Fetched, folder: str, limits: dict[str, int], who: str) 
     path = fetched.path
     if not isinstance(path, str) or not path:
         raise FetchFailed("error", f"{who} returned no file")
-    real = os.path.realpath(path)
-    root = os.path.realpath(folder)
-    if os.path.commonpath([real, root]) != root or real == root:
+    real = os.path.realpath(path)  # `folder` is a real path already; resolving it here would follow a link put in its place
+    if os.path.commonpath([real, folder]) != folder or real == folder:
         raise FetchFailed("error", f"{who} returned a file outside the job's folder")
     try:
         st = os.lstat(path)
