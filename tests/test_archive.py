@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import urllib.request
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -100,7 +101,7 @@ def test_it_works_through_the_pipeline_when_youtube_results_fail(tmp_path):
 
     def fetcher(url, limits, workdir, **kw):
         asked.append(url)
-        if "youtube" in url:
+        if urlsplit(url).hostname == "www.youtube.com":
             raise FetchFailed("unavailable", "gone")
         path = os.path.join(workdir, "audio.mp3")
         open(path, "wb").write(b"x" * 100)
@@ -146,7 +147,7 @@ def test_a_link_job_never_asks_the_archive():
 
 
 def test_archive_org_is_allowed_on_both_lists_over_https_only():
-    assert "archive.org" in ALLOW_HOSTS
+    assert any(host == "archive.org" for host in ALLOW_HOSTS)  # exact entries, not a substring
     assert url_allowed(A, SITE) and url_allowed("https://www.archive.org/details/x", SITE)
     assert not url_allowed(A, OLD_SITE)  # the site's list rules
     assert not url_allowed("http://archive.org/details/x", SITE)
