@@ -17,15 +17,45 @@ The factory (usually a class) is called once at start with the `[plugins.<name>]
 plain dict (empty when there is none). It should check its options there and raise `ConfigError` (or any
 exception) for bad ones, so a mistake shows up at start rather than on the first job.
 
-A source has a `fetch(job, workdir, log)` method that writes the audio into `workdir` and returns a `Fetched`. It
-raises `NotFound` to let the next source try, or `FetchFailed(reason, detail)` to fail the job with one of the
-reasons in docs/api.md.
+A source comes in two kinds.
 
-A step has a `run(fetched, job, log)` method that returns a `Fetched`: the same one, or a new one for a new file,
-which must be written next to the old one (in the same folder).
+**One find a job.** A `fetch(job, workdir, log)` method that writes the audio into `workdir` and returns a `Fetched`.
+It raises `NotFound` to let the next source try, or `FetchFailed(reason, detail)` to fail the job with one of the
+reasons in docs/api.md. `job.url` is always a link: for a search job, the one the helper's YouTube search found.
 
-Whatever a plugin does, the helper keeps its own rules (see `pipeline.py`): the link must pass the allowlist before
-any source runs, the final file must stay within the job's limits and be a type the site takes, the job's folder is
+**Several candidates a job.** Two methods instead, so that a wrong find isn't the end (a source with both is used this
+way, whether or not it also has a `fetch`):
+
+- `candidates(job, log)` yields `Candidate`s, best first. Make it a generator that looks things up only as it goes: the
+  helper asks for the next one only when it needs it. It downloads nothing. For a search job `job.search` is True and
+  `job.url` is None, so search with `job.hints`; for a job with a link, `job.url` is that link. Yield nothing, or raise
+  `NotFound(why)`, when there is nothing (more) to offer, and the next source gets its turn. `FetchFailed` fails the job.
+  Don't yield inside a `with` block that changes the thread's or the process's state (`public_addresses_only` is one).
+- `fetch_candidate(candidate, job, workdir, log)` writes that candidate's audio into `workdir`, a new empty folder for
+  each candidate, and returns a `Fetched`. The helper calls it only once the candidate's link has passed the allowlist.
+  It raises `TryNext(reason)` (or `NotFound`) when this one can't be had but the next may, and `FetchFailed` to fail
+  the job. An `info` without a `webpage_url` gets the candidate's link.
+
+A step has a `run(fetched, job, log)` method that says what it thinks of the file:
+
+- it returns a `Fetched` to accept it: the same one, or a new one for a new file, which must be written next to the old
+  one (in the same folder);
+- it raises `TryNext(reason, fallback=None)` to reject this file: it isn't the right song, say. The helper drops it and
+  takes the next candidate, then the next source. `fallback` is a `Fetched` (often the one the step was given) to use if
+  nothing better turns up: the first one given in a job is kept, and once there are no more candidates it goes on with
+  the steps after the one that rejected it. Without one the job fails as `unavailable`, with the reasons. When the
+  sources have only one find to give, that is what happens at once;
+- it raises `FetchFailed(reason, detail)` to fail the whole job.
+
+A step sees `job.url` as the link this file came from (for a source with only `fetch`, the link it was given). It runs
+once for each candidate, so a step that checks belongs before one that keeps or converts the file (`copy`, `convert`).
+
+At most `max_candidates` candidates are tried per job (3 unless the config says otherwise), over all sources, and no new
+one is started once half of the time the site gives the job is gone. The file a source with only `fetch` returns counts
+as one.
+
+Whatever a plugin does, the helper keeps its own rules (see `pipeline.py`): a link must pass the allowlist before
+anything is fetched from it, the final file must stay within the job's limits and be a type the site takes, the job's folder is
 deleted afterwards, and name lookups to private addresses are refused unless the config lists the host. Plugins
 never see the helper's key. They do run in the helper's process with its permissions, so install only plugins you
 trust.
@@ -36,7 +66,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from importlib import metadata
-from typing import Any, Callable, Protocol, runtime_checkable
+from typing import Any, Callable, Iterable, Protocol, runtime_checkable
 
 from .config import ConfigError
 
@@ -62,21 +92,49 @@ class NotFound(Exception):
     """A source didn't find this track. The next source in the list gets a try."""
 
 
+class TryNext(Exception):
+    """This candidate won't do, but another may: the helper drops it and takes the next candidate, then the next source.
+
+    Raised by a step's `run`, or a source's `fetch_candidate`. `reason` is a sentence for the job's log and, when nothing
+    else turns up, for the person. `fallback` (steps only) is a `Fetched` in the same folder to use if nothing better is
+    found."""
+
+    def __init__(self, reason: str, fallback: Fetched | None = None):
+        super().__init__(reason)
+        self.reason = str(reason)[:500]
+        self.fallback = fallback
+
+
 @dataclass(frozen=True)
 class Job:
     """What a plugin is told about a job. Never the helper's key.
 
-    `url` has already passed the allowlist; for a search job (the site had no link) it is the link the helper's
-    YouTube search picked. `limits` holds `max_seconds`, `max_bytes` and `part_bytes`. `hints` may hold `title`,
+    `url` has already passed the allowlist. In a search job (`search` is True: the site had no link) it is None for a
+    source's `candidates` and `fetch_candidate`, the link the helper's YouTube search found for a source with only
+    `fetch`, and the link the file came from for a step. `limits` holds `max_seconds`, `max_bytes` and `part_bytes`. `hints` may hold `title`,
     `artist`, `words` (strings: the person's extra search words, such as "extended mix") and `duration_s` (a
     number), for sources that search by song; any of them can be missing. `allow_hosts` is the site's allowlist
     for this job."""
 
     id: str
-    url: str
+    url: str | None
     limits: dict[str, int]
     hints: dict[str, Any] = field(default_factory=dict)
     allow_hosts: tuple[str, ...] | None = None
+    search: bool = False
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One find a source offers. `url` is the https link it would be fetched from, checked against the allowlist before
+    `fetch_candidate` may run. `title`, `duration` (seconds) and `channel` are what is known before fetching, for the
+    job's log. `source_data` is the source's own: the helper never looks at it."""
+
+    url: str
+    title: str | None = None
+    duration: float | None = None
+    channel: str | None = None
+    source_data: Any = None
 
 
 @dataclass
@@ -100,10 +158,24 @@ class Source(Protocol):
 
 
 @runtime_checkable
+class CandidateSource(Protocol):
+    name: str
+
+    def candidates(self, job: Job, log: logging.Logger) -> Iterable[Candidate]: ...
+
+    def fetch_candidate(self, candidate: Candidate, job: Job, workdir: str, log: logging.Logger) -> Fetched: ...
+
+
+@runtime_checkable
 class Step(Protocol):
     name: str
 
     def run(self, fetched: Fetched, job: Job, log: logging.Logger) -> Fetched: ...
+
+
+def gives_candidates(source: Any) -> bool:
+    """Whether a source has the two candidate methods, and so is used through them."""
+    return all(callable(getattr(source, m, None)) for m in ("candidates", "fetch_candidate"))
 
 
 def clean_hints(raw: object) -> dict[str, Any]:
@@ -172,6 +244,12 @@ def make_plugin(kind: str, name: str, options: dict[str, Any]) -> Any:
         raise ConfigError(f"{kind} {name!r}: {e}") from None
     except Exception as e:
         raise ConfigError(f"the {kind} {name!r} failed to start: {type(e).__name__}: {e}") from None
+    if kind == "source":
+        if gives_candidates(plugin):
+            return plugin
+        for one, other in (("candidates", "fetch_candidate"), ("fetch_candidate", "candidates")):
+            if callable(getattr(plugin, one, None)):
+                raise ConfigError(f"the source {name!r} has {one}() but no {other}() method")
     method = "fetch" if kind == "source" else "run"
     if not callable(getattr(plugin, method, None)):
         raise ConfigError(f"the {kind} {name!r} has no {method}() method")

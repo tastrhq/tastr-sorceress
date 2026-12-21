@@ -93,7 +93,10 @@ CONVERT_FORMATS = ("flac", "mp3", "opus", "m4a")
 
 PREFER_CHOICES = ("m4a",)  # what [yt-dlp] prefer may name; leave it out for yt-dlp's own choice (often Opus)
 
-TOP_KEYS = ("log_level", "sources", "steps", "copy", "convert", "yt-dlp", "network", "plugins")
+DEFAULT_CANDIDATES = 3  # finds tried per job, over all sources
+MAX_CANDIDATES = 10  # the most max_candidates may ask for
+
+TOP_KEYS = ("log_level", "sources", "steps", "max_candidates", "copy", "convert", "yt-dlp", "network", "plugins")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 BITRATE_RE = re.compile(r"[1-9][0-9]{1,3}k")
 LOCAL_HOST_RE = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
@@ -111,6 +114,7 @@ class FetcherConfig:
     convert_format: str | None = None
     convert_bitrate: str | None = None
     ytdlp_prefer: str | None = None
+    max_candidates: int = DEFAULT_CANDIDATES
     # (host, port) pairs a plugin may reach although they resolve to private addresses; port None means any.
     local_hosts: frozenset[tuple[str, str | None]] = frozenset()
     plugins: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -173,6 +177,9 @@ def parse_fetcher_config(raw: dict[str, Any]) -> FetcherConfig:
     if not sources:
         raise ConfigError("sources must name at least one source, for example [\"yt-dlp\"]")
     steps = _names(raw.get("steps", []), "steps")
+    max_candidates = raw.get("max_candidates", DEFAULT_CANDIDATES)
+    if type(max_candidates) is not int or not 1 <= max_candidates <= MAX_CANDIDATES:
+        raise ConfigError(f"max_candidates must be a whole number from 1 to {MAX_CANDIDATES}, not {max_candidates!r}")
     copy = _table(raw, "copy", ("folder",))
     convert = _table(raw, "convert", ("format", "bitrate"))
     ytdlp = _table(raw, "yt-dlp", ("prefer",))
@@ -217,6 +224,7 @@ def parse_fetcher_config(raw: dict[str, Any]) -> FetcherConfig:
         convert_format=convert_format,
         convert_bitrate=convert_bitrate,
         ytdlp_prefer=ytdlp_prefer,
+        max_candidates=max_candidates,
         local_hosts=_local_hosts(network.get("local_hosts", [])),
         plugins=plugins,
     )

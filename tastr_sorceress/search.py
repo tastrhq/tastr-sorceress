@@ -3,7 +3,7 @@
 The search asks two lists, with only YouTube's extractors loaded: first YouTube Music's song results (yt-dlp's
 `youtube:music:search_url` extractor on music.youtube.com/search?q=...#songs), which are mostly the label's own uploads,
 then the plain YouTube video search (`ytsearch`). If YouTube Music fails or has nothing, the video search alone
-decides, as it always did. It logs each result, and picks one:
+decides, as it always did. It logs each result, and picks the best:
 
 - its link passes the allowlist (both this helper's and the site's), and it isn't live or longer than the limit;
 - it isn't another version of the song: a title with a word such as live, remix, cover, karaoke, instrumental,
@@ -26,21 +26,26 @@ that passed is then scored with the video the video rules pick, out of 100: titl
 to the track's), and 5 less for a lyric video. A video is taken over the song only when it scores VIDEO_LEAD points
 more. (Version words are not a penalty but a skip, as above.)
 
+When the pick turns out to be no good (it can't be fetched, or a step says it is the wrong song), the same rules pick
+again from what is left: the next video in the same order, or the second song if a lookup is left for it. LOOKUPS holds
+for the whole job, and an upload already given isn't given again under its other link.
+
 The site checks what was picked again when the audio arrives, so a find that may be another song waits for the
 person there.
 
-The worker then fetches the picked link like any other, after the same allowlist check.
+The pipeline checks each link against the allowlist like any other before it is fetched.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import re
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable, Iterator
 from urllib.parse import quote_plus
 
 from .fetch import _YdlLogger, clean_detail, map_error, public_addresses_only, url_allowed
-from .plugins import FetchFailed
+from .plugins import Candidate, FetchFailed, Job
 
 log = logging.getLogger(__name__)
 
@@ -65,7 +70,7 @@ def query_for(hints: dict[str, Any]) -> str:
 
 
 def clock(seconds: float | None) -> str:
-    if not isinstance(seconds, (int, float)):
+    if not isinstance(seconds, (int, float)) or not math.isfinite(seconds):
         return "?:??"
     s = int(round(seconds))
     return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
@@ -109,9 +114,10 @@ def _screen(entries: list[Any], hints: dict[str, Any], limits: dict[str, int], s
     return usable
 
 
-def pick(entries: Iterable[dict[str, Any]], hints: dict[str, Any], limits: dict[str, int],
-         server_hosts: Iterable[str] | None, *, announce: bool = True) -> tuple[str, dict[str, Any]]:
-    """The link to fetch and its entry. Raises FetchFailed("unavailable") when nothing fits."""
+def _video_order(entries: Iterable[dict[str, Any]], hints: dict[str, Any], limits: dict[str, int],
+                 server_hosts: Iterable[str] | None) -> list[tuple[str, dict[str, Any], str]]:
+    """The results that may be fetched, best first: the link, its entry and why it was picked. Never empty: raises
+    FetchFailed("unavailable") when nothing fits."""
     target = hints.get("duration_s")
     entries = list(entries)
     usable = _screen(entries, hints, limits, server_hosts)
@@ -123,29 +129,36 @@ def pick(entries: Iterable[dict[str, Any]], hints: dict[str, Any], limits: dict[
     if isinstance(target, (int, float)) and target > 0:
         timed = [(abs(e["duration"] - target), link, e) for link, e in usable
                  if isinstance(e.get("duration"), (int, float))]
-        slack = max(LENGTH_SLACK_S, target * LENGTH_SLACK)
+        slack = _slack(target)
         if not timed or min(timed, key=lambda t: t[0])[0] > slack:
             nearest = min(timed, key=lambda t: t[0]) if timed else None
             raise FetchFailed("unavailable", f"no result is close to the track's length of {clock(target)}"
                               + (f" (nearest: {nearest[2].get('title')!r}, {clock(nearest[2]['duration'])})"
                                  if nearest else "") + "; add words such as \"extended mix\", or a link")
         close = [(gap, link, e) for gap, link, e in timed if gap <= slack]
-        _, link, entry = min(close, key=lambda t: (tuple(not r for r in _rank(t[2], hints)), t[0]))
-        if announce:
-            log.info("Picked %s: %s, %s, %s", link, entry.get("title"), clock(entry.get("duration")),
-                     _why(entry, hints, f"near the track's {clock(target)}"))
-        return link, entry
+        close.sort(key=lambda t: (tuple(not r for r in _rank(t[2], hints)), t[0]))
+        return [(link, e, f"{clock(e.get('duration'))}, " + _why(e, hints, f"near the track's {clock(target)}"))
+                for _, link, e in close]
     wanted = _words(hints.get("title"))
     titled = [(link, e) for link, e in usable if wanted and wanted <= _words(e.get("title"))]
-    if titled:
-        link, entry = max(titled, key=lambda t: _rank(t[1], hints))  # max() keeps the first of equals
-        if announce:
-            log.info("Picked %s: %s, %s", link, entry.get("title"), _why(entry, hints, "the title in it"))
-        return link, entry
-    link, entry = usable[0]
-    if announce:
-        log.info("Picked %s: %s, the first result (no length to compare)", link, entry.get("title"))
-    return link, entry
+    if titled:  # then a result without the title in it is never used
+        titled.sort(key=lambda t: _rank(t[1], hints), reverse=True)  # stable: the search's own order among equals
+        return [(link, e, _why(e, hints, "the title in it")) for link, e in titled]
+    return [(link, e, f"the {'first' if n == 0 else 'next'} result (no length to compare)")
+            for n, (link, e) in enumerate(usable)]
+
+
+def _announce(video: tuple[str, dict[str, Any], str]) -> None:
+    link, entry, why = video
+    log.info("Picked %s: %s, %s", link, entry.get("title"), why)
+
+
+def pick(entries: Iterable[dict[str, Any]], hints: dict[str, Any], limits: dict[str, int],
+         server_hosts: Iterable[str] | None) -> tuple[str, dict[str, Any]]:
+    """The best video result's link and its entry. Raises FetchFailed("unavailable") when nothing fits."""
+    best = _video_order(entries, hints, limits, server_hosts)[0]
+    _announce(best)
+    return best[0], best[1]
 
 
 def _fold(text: object) -> str:
@@ -278,10 +291,16 @@ def _song_problem(entry: dict[str, Any], hints: dict[str, Any]) -> str | None:
     return None
 
 
-def _pick_song(songs: list[Any], hints: dict[str, Any], limits: dict[str, int], server_hosts: Iterable[str] | None,
-               lookup) -> tuple[str, dict[str, Any]] | None:
-    """The first of the best songs, by title, that passes every rule once its own page has been looked up (at most
-    LOOKUPS pages). None when there is none, or a lookup fails."""
+def _video_id(link: str, entry: dict[str, Any]) -> str:
+    """What tells two results apart: a song and a video can be the same upload under two links."""
+    return str(entry.get("id") or link)
+
+
+def _passing_songs(songs: list[Any], hints: dict[str, Any], limits: dict[str, int],
+                   server_hosts: Iterable[str] | None, lookup, used: set[str]) -> Iterator[tuple[str, dict[str, Any]]]:
+    """The songs, best by title first, that pass every rule once their own page has been looked up: at most LOOKUPS
+    pages, each only when the next song is asked for, and none for an upload already in `used`. Ends at a lookup that
+    fails."""
     usable = _screen(songs, hints, limits, server_hosts, "Song result")
     wanted = _words(hints.get("title"))
     titled = []
@@ -291,50 +310,71 @@ def _pick_song(songs: list[Any], hints: dict[str, Any], limits: dict[str, int], 
         else:
             log.info("Song %s: not looked up, %r doesn't have the song's title in it", link, entry.get("title"))
     titled.sort(key=lambda t: -score(t[1], hints))  # stable: YouTube Music's own order among equals
-    for link, flat in titled[:LOOKUPS]:
+    lookups = 0
+    for link, flat in titled:
+        if _video_id(link, flat) in used:
+            continue
+        if lookups == LOOKUPS:
+            return
+        lookups += 1
         entry = _song_details(link, flat, lookup)
         if entry is None:
-            return None  # a failed lookup: the video search decides
+            return  # a failed lookup: the video search decides
         if not _screen([entry], hints, limits, server_hosts, "Song details"):
             continue
         problem = _song_problem(entry, hints)
         if problem:
             log.info("Song %s: skipped, %s", link, problem)
             continue
-        return link, entry
-    return None
+        yield link, entry
 
 
 def choose(songs: list[Any], videos: list[Any], hints: dict[str, Any], limits: dict[str, int],
-           server_hosts: Iterable[str] | None, lookup) -> str:
-    """The link to fetch from YouTube Music's song results and the video results. `lookup(link)` gives a song's own
-    details. Raises FetchFailed."""
-    song = _pick_song(songs, hints, limits, server_hosts, lookup)
+           server_hosts: Iterable[str] | None, lookup) -> Iterator[tuple[str, dict[str, Any]]]:
+    """What to fetch from YouTube Music's song results and the video results, best first. Each round takes the best song
+    and the best video left and gives one of them, so the next is only worked out when it is asked for. `lookup(link)`
+    gives a song's own details. Raises FetchFailed before the first when nothing fits."""
+    used: set[str] = set()
+    passing = _passing_songs(songs, hints, limits, server_hosts, lookup, used)
+    song = next(passing, None)
     try:
-        video = pick(videos, hints, limits, server_hosts, announce=song is None)
+        left = _video_order(videos, hints, limits, server_hosts)
     except FetchFailed:
         if song is None:
             raise
-        video = None
-    if song is None:
-        return video[0]
-    song_score = score(song[1], hints)
-    if video is None:
-        log.info("Picked the song %s: %s, scoring %.0f; no video result fits", song[0], song[1].get("title"), song_score)
-        return song[0]
-    video_score = score(video[1], hints)
-    if video_score >= song_score + VIDEO_LEAD:
-        log.info("Picked the video %s: %s, scoring %.0f against the song's %.0f (%s)", video[0], video[1].get("title"),
-                 video_score, song_score, _why(video[1], hints, f"at least {VIDEO_LEAD} points higher"))
-        return video[0]
-    log.info("Picked the song %s: %s, scoring %.0f against the video's %.0f (a video needs %d more)", song[0],
-             song[1].get("title"), song_score, video_score, VIDEO_LEAD)
-    return song[0]
+        left = []
+    while song or left:
+        video = left[0] if left else None
+        if song is None:
+            _announce(video)
+            taken = video[:2]
+        elif video is None:
+            log.info("Picked the song %s: %s, scoring %.0f; no video result fits", song[0], song[1].get("title"),
+                     score(song[1], hints))
+            taken = song
+        else:
+            song_score, video_score = score(song[1], hints), score(video[1], hints)
+            if video_score >= song_score + VIDEO_LEAD:
+                log.info("Picked the video %s: %s, scoring %.0f against the song's %.0f (%s)", video[0],
+                         video[1].get("title"), video_score, song_score,
+                         _why(video[1], hints, f"at least {VIDEO_LEAD} points higher"))
+                taken = video[:2]
+            else:
+                log.info("Picked the song %s: %s, scoring %.0f against the video's %.0f (a video needs %d more)",
+                         song[0], song[1].get("title"), song_score, video_score, VIDEO_LEAD)
+                taken = song
+        yield taken
+        used.add(_video_id(*taken))
+        left = [v for v in left if _video_id(v[0], v[1]) not in used]
+        if song and _video_id(*song) in used:
+            song = next(passing, None)
 
 
-def find_song(hints: dict[str, Any], limits: dict[str, int], *, server_hosts: Iterable[str] | None = None,
-              cache_dir: str | None = None, ydl_class=None, results: int = RESULTS) -> str:
-    """Search YouTube Music's songs and YouTube's videos for the song in `hints` and return the link to fetch. Raises FetchFailed."""
+def find_songs(hints: dict[str, Any], limits: dict[str, int], *, server_hosts: Iterable[str] | None = None,
+               cache_dir: str | None = None, ydl_class=None, results: int = RESULTS) -> Iterator[Candidate]:
+    """Search YouTube Music's songs and YouTube's videos for the song in `hints` and give the links to fetch, best first.
+    The two searches run once, before the first; a second song is looked up only when a caller asks for more. Raises
+    FetchFailed."""
     query = query_for(hints)
     if not hints.get("title") or not query:
         raise FetchFailed("unavailable", "a search needs at least the song's title")
@@ -365,10 +405,75 @@ def find_song(hints: dict[str, Any], limits: dict[str, int], *, server_hosts: It
             found = None
         entries = list((found or {}).get("entries") or [])
         log.info("The video search gave %d result%s", len(entries), "" if len(entries) == 1 else "s")
-        try:
-            return choose(songs[:results], entries, hints, limits, server_hosts,
-                          lambda link: ydl.extract_info(link, download=False))
-        except FetchFailed:
-            if video_error:
-                raise video_error from None
-            raise
+
+    def lookup(link: str) -> Any:
+        # Its own guard and yt-dlp: nothing may stay open while a caller holds this generator between two results.
+        with public_addresses_only(), ydl_class(params) as ydl:
+            return ydl.extract_info(link, download=False)
+
+    try:
+        for link, entry in choose(songs[:results], entries, hints, limits, server_hosts, lookup):
+            yield Candidate(url=link, title=entry.get("title"), duration=entry.get("duration"),
+                            channel=_channel(entry) or None)
+    except FetchFailed:
+        if video_error:
+            raise video_error from None
+        raise
+
+
+def find_song(hints: dict[str, Any], limits: dict[str, int], **options: Any) -> str:
+    """The first link `find_songs` gives: the one to fetch when only one can be. Takes the same options."""
+    return next(find_songs(hints, limits, **options)).url
+
+
+class SongSearch:
+    """The YouTube search for one search job, run at most once however many sources ask. The built-in yt-dlp source
+    takes its results in turn; a source with only `fetch` gets the first. Nothing is searched before one of them asks."""
+
+    def __init__(self, cache_dir: str | None = None, finder: Callable[..., Iterator[Candidate]] = find_songs):
+        self.cache_dir = cache_dir
+        self.finder = finder
+        self.forget()
+
+    def forget(self) -> None:
+        """Between jobs: the next one searches again."""
+        self._job: Job | None = None
+        self._more: Iterator[Candidate] = iter(())
+        self._found: list[Candidate] = []
+        self._error: Exception | None = None
+
+    def results(self, job: Job) -> Iterator[Candidate]:
+        """The results in order, the ones already worked out for this job first. Raises FetchFailed."""
+        if job is not self._job:
+            self.forget()
+            self._job = job
+            hosts = list(job.allow_hosts) if job.allow_hosts is not None else None
+            self._more = iter(self.finder(job.hints, dict(job.limits), server_hosts=hosts, cache_dir=self.cache_dir))
+        n = 0
+        while True:
+            if n == len(self._found):
+                if self._error is not None:
+                    raise self._error
+                try:
+                    self._found.append(next(self._more))
+                except StopIteration:
+                    return
+                except Exception as e:
+                    self._error = e  # asked again for this job, it fails the same way without searching again
+                    raise
+            yield self._found[n]
+            n += 1
+
+    def first(self, job: Job) -> str:
+        found = next(self.results(job), None)
+        if found is None:
+            raise FetchFailed("unavailable", "the search found nothing to fetch")
+        return found.url
+
+
+def one_result(searcher: Callable[..., str]) -> Callable[..., Iterator[Candidate]]:
+    """A finder for SongSearch from a function that gives one link, as `find_song` does."""
+    def finder(hints: dict[str, Any], limits: dict[str, int], **options: Any) -> Iterator[Candidate]:
+        yield Candidate(url=searcher(hints, limits, **options))
+
+    return finder
