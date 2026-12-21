@@ -470,7 +470,8 @@ def build_pipeline(config: FetcherConfig | None = None, *, cache_dir: str | None
     with public_addresses_only(config.local_hosts):
         for name in config.sources:
             if name == "yt-dlp":
-                plugin = YtDlpSource(config.options_for(name), fetcher=fetcher, cache_dir=cache_dir, search=search)
+                plugin = YtDlpSource(config.options_for(name), fetcher=fetcher, cache_dir=cache_dir, search=search,
+                                 max_candidates=config.max_candidates)
             else:
                 plugin = make_plugin("source", name, config.options_for(name))
             sources.append((name, plugin))

@@ -593,7 +593,7 @@ def test_yt_dlp_source_hands_prefer_to_the_fetcher(tmp_path):
     assert seen == {"prefer": "m4a"}
     with pytest.raises(ConfigError, match="prefer must be one of"):
         YtDlpSource({"prefer": "opus"})
-    with pytest.raises(ConfigError, match="only the option prefer"):
+    with pytest.raises(ConfigError, match="only the options prefer and archive"):
         YtDlpSource({"other": 1})
 
 
