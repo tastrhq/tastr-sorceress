@@ -546,7 +546,7 @@ def test_every_call_states_its_size_and_json_bodies_stay_small(site, settings, m
 def test_the_fullest_done_call_fits_what_the_site_takes(site, settings, paired, make_worker, ch, caplog):
     """Every text in `info` and every warning as long as it gets, in the characters that take the most room in JSON (12
     bytes each) and in plain ones."""
-    from tastr_sorceress.fetch import INFO_FIELDS
+    from tastr_sorceress.fetch import INFO_FIELDS, NAME_FIELDS
     from tastr_sorceress.pipeline import Pipeline
     from tastr_sorceress.plugins import Fetched, JobWarning
 
@@ -555,13 +555,17 @@ def test_the_fullest_done_call_fits_what_the_site_takes(site, settings, paired, 
             path = f"{workdir}/audio.mp3"
             with open(path, "wb") as f:
                 f.write(b"x")
-            info = {**{name: ch * 2000 for name in INFO_FIELDS}, "duration": 200, "webpage_url": link}
+            info = {**{name: ch * 2000 for name in INFO_FIELDS + NAME_FIELDS}, "duration": 200, "webpage_url": link}
             return Fetched(path, "mp3", info, warnings=[JobWarning("c" * 40, f"{n:02d}" + ch * 400) for n in range(12)])
+
+    class Tag:
+        def run(self, fetched, job, log):
+            return Fetched(fetched.path, "mp3", {**fetched.info, **{name: "-" + ch * 2000 for name in ("title", "artist", "album")}})
 
     link = "https://www.youtube.com/watch?v=" + "a" * 968  # 1000 characters
     site.add_job()
     name = "s" * 64
-    make_worker(pipeline=Pipeline(sources=[(name, Full())])).step()
+    make_worker(pipeline=Pipeline(sources=[(name, Full())], steps=[(name, Tag())])).step()
     done = site.done["job1"]
     size = next(len(r["raw"]) for r in site.requests if r["path"].endswith("/done"))
     print("done body:", size, "bytes")
@@ -571,6 +575,8 @@ def test_the_fullest_done_call_fits_what_the_site_takes(site, settings, paired, 
     assert done["info"]["webpage_url"] == link
     if ch == "x":  # nothing had to give
         assert len(done["info"]["title"]) == 1000 and "larger than the site takes" not in caplog.text
+        assert [len(done["info"]["tags"][k]) for k in ("title", "artist", "album", "from")] == [500, 300, 500, 40]
+        assert len(done["info"]["track"]) == len(done["info"]["album"]) == 500
     else:
         assert 0 < len(done["info"]["title"]) < 1000 and "larger than the site takes" in caplog.text
 

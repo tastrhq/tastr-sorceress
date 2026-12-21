@@ -201,6 +201,7 @@ def test_a_fallback_is_sent_with_what_its_page_said(tmp_path):
 
     out = pipe(Offers("a", "b"), steps=[Tag(), Judge()]).run(job(), str(tmp_path))
     assert (out.info["title"], out.info["webpage_url"], out.info["duration"]) == ("a", link("a"), 199)
+    assert out.info["tags"] == {"title": "The song asked for", "from": "step1"}
 
     class Doubts(Offers):
         def fetch_candidate(self, candidate, job, workdir, log):
