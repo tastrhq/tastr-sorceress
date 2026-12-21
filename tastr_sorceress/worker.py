@@ -31,6 +31,10 @@ LONG_POLL_S = 25
 MIN_POLL_GAP = 5.0  # if the site answers "no job" at once, wait this long before asking again
 MAX_QUIET_WAIT = 900.0  # the longest Retry-After a "no job" answer is honoured for (the site's quiet mode asks 300)
 NOT_ON_WAIT = 300.0
+RESTART_STATUSES = (502, 503, 504)  # what the site answers while it restarts
+RESTART_WAIT = 5.0  # the wait when the site doesn't say how long
+MAX_RESTART_WAIT = 60.0  # the longest Retry-After honoured for a restart
+RESTART_QUIET_TRIES = 3  # in a row: the third is logged as a warning, so a long outage shows
 MAX_REPORT_WAIT = 600.0  # the longest Retry-After a done/failed report honours between tries
 
 
@@ -85,6 +89,8 @@ class Worker:
         self.local_app = is_local_app(settings.url)
         self.backoff = Backoff()  # the site answered, but not with a job
         self.offline = for_site(self.local_app)  # the site didn't answer at all
+        self.site_answered = False  # the site has answered at least once since this helper started
+        self.restarts = 0  # restart-like answers or drops in a row
         self.lost_key = threading.Event()
         self.cache_dir = self.cache_dir_for(settings)
         # With no pipeline given, today's behaviour: yt-dlp alone (`fetcher` stands in for it in tests).
@@ -151,11 +157,19 @@ class Worker:
         try:
             resp = self.client.call("GET", f"/jobs/next?wait={self.long_poll_s}", timeout=self.long_poll_s + 30)
         except NetworkError as e:
+            if self.site_answered and self._restarting(None):
+                return None
             delay = self.offline.next_delay()
             log.warning("Can't reach %s (%s); trying again in %.0f s", cant_reach(self.settings.url, self.local_app), e, delay)
             self.sleep(delay)
             return None
         self.offline.reset()  # it answered
+        self.site_answered = True
+        if resp.status in RESTART_STATUSES:
+            if self._restarting(resp.retry_after):
+                return None
+        else:
+            self.restarts = 0
         if resp.status == 200 and isinstance(resp.data.get("job_id"), str) and resp.data["job_id"]:
             self.backoff.reset()
             return resp.data
@@ -185,6 +199,18 @@ class Worker:
         log.warning("Asking for a job failed (%s); trying again in %.0f s", resp.describe(), delay)
         self.sleep(delay)
         return None
+
+    def _restarting(self, retry_after: float | None) -> bool:
+        """The site is most likely restarting (502-504, or a connection that dropped after it had answered): say so
+        quietly and ask again. True when handled; False once it has gone on for RESTART_QUIET_TRIES in a row, so a
+        long outage falls through to the warnings."""
+        self.restarts += 1
+        if self.restarts >= RESTART_QUIET_TRIES:
+            return False
+        delay = RESTART_WAIT if not retry_after else min(max(retry_after, 1.0), MAX_RESTART_WAIT)
+        log.info("The site is restarting; asking again in %.0f s", delay)
+        self.sleep(delay)
+        return True
 
     def _post(self, path: str, body: dict[str, Any], attempts: int = 4) -> Response | None:
         backoff = Backoff(base=2.0, cap=60.0)
