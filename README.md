@@ -107,6 +107,12 @@ folder = "/copies"
 format = "flac"
 # bitrate = "192k"   # for mp3, opus and m4a (defaults 192k, 160k, 192k); flac is lossless
 
+# Which audio yt-dlp picks. Left out, it takes the best there is, which on YouTube is often Opus (a .webm
+# file) that CDJs and rekordbox can't play. prefer = "m4a" asks for the best m4a (AAC) stream and falls
+# back to the best audio if a track has none. Nothing is converted and ffmpeg isn't needed.
+# [yt-dlp]
+# prefer = "m4a"
+
 # Hosts on your own network that a plugin may reach, such as a Lidarr or slskd server or a NAS.
 # Everything else that resolves to a private or local address stays off limits, and yt-dlp never gets
 # an exemption. "name" allows any port; "name:port" or "address:port" only that port.

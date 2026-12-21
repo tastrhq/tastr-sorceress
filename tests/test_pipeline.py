@@ -582,6 +582,21 @@ def test_yt_dlp_source_passes_the_job_through(tmp_path):
                     "server_hosts": ["youtube.com"], "cache_dir": "/c"}
 
 
+def test_yt_dlp_source_hands_prefer_to_the_fetcher(tmp_path):
+    seen = {}
+
+    def fetcher(url, limits, workdir, *, server_hosts=None, cache_dir=None, prefer=None):
+        seen["prefer"] = prefer
+        return Fetched(path=write(workdir, "audio.m4a"), ext="m4a", info={})
+
+    YtDlpSource({"prefer": "m4a"}, fetcher=fetcher).fetch(job(), str(tmp_path), LOG)
+    assert seen == {"prefer": "m4a"}
+    with pytest.raises(ConfigError, match="prefer must be one of"):
+        YtDlpSource({"prefer": "opus"})
+    with pytest.raises(ConfigError, match="only the option prefer"):
+        YtDlpSource({"other": 1})
+
+
 # --- the example plugin in examples/ ------------------------------------------
 
 
