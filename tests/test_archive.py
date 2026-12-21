@@ -307,6 +307,14 @@ def test_an_item_that_does_not_name_the_artist_is_skipped():
     assert [c.url for c in got] == [url]
 
 
+def test_an_item_whose_own_page_has_another_title_is_skipped_and_the_next_looked_up():
+    first, second = "https://archive.org/details/lumen-park", "https://archive.org/details/wrong-length"
+    got = items(pages={first: page("lumen-park", title="Completely Different Track"),
+                       second: page("wrong-length", title="01 - Lumen Park.mp3")})
+    assert [u for u, _ in Ydl.seen] == [first, second]
+    assert [(c.url, c.title) for c in got] == [(second, "01 - Lumen Park.mp3")]
+
+
 def test_an_item_with_several_files_is_skipped_and_the_next_looked_up():
     got = items(pages={"https://archive.org/details/lumen-park": {"_type": "playlist", "entries": [{}, {}]},
                        "https://archive.org/details/wrong-length": page("wrong-length", duration=245.0)})

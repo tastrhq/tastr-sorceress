@@ -10,7 +10,7 @@ never fails a job by itself.
 
 An item the search finds goes through the rules search.py applies to YouTube's results: its title has the song's
 words in it and is not another version (live, remix, ...), it isn't longer than the limit, and its own page (one yt-dlp
-lookup, at most LOOKUPS per job) names the artist and has a length near the track's. Nothing unknown counts in its
+lookup, at most LOOKUPS per job) says the same, names the artist and has a length near the track's. Nothing unknown counts in its
 favour: with a length to match, an item without one is skipped. An item with several files is a playlist to yt-dlp and
 is skipped: only an item that is one track is offered.
 """
@@ -156,6 +156,10 @@ def find_items(hints: dict[str, Any], limits: dict[str, int], *, server_hosts: A
             continue
         entry = {**flat, **{k: info[k] for k in ("title", "duration", "uploader", "artist", "artists", "live_status")
                             if info.get(k) is not None}}
+        if not wanted <= _words(entry.get("title")):  # the page's title may be another than the search's
+            log.info("Archive item %s: skipped, its page's title %r doesn't have the song's title in it", link,
+                     entry.get("title"))
+            continue
         if not _screen([entry], hints, limits, server_hosts, "Archive item"):
             continue
         problem = _song_problem(entry, hints)
