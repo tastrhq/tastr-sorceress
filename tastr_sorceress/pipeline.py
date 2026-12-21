@@ -275,6 +275,8 @@ class Pipeline:
             if not url_allowed(link, job.allow_hosts):
                 self._refuse(name, link, hunt)
                 return None
+            if self._enough(hunt):  # the search can take a while too
+                return None
             job = replace(job, url=link)
         os.mkdir(folder, 0o700)
         try:

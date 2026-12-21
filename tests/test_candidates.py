@@ -364,6 +364,24 @@ def test_no_new_candidate_once_half_the_lease_is_gone(tmp_path):
     assert src.fetched == ["a", "b", "c"]  # the third started at 400 s, a fourth would have at 600 s, past 450
 
 
+def test_the_search_for_an_old_source_counts_too(tmp_path):
+    now = [0.0]
+
+    def slow(*args, **kw):
+        now[0] = 60.0
+        yield Candidate(link("yt"))
+
+    old = OldSource()
+    out = pipe(Offers("a"), old, steps=[Judge("a", keep=True)], search=SongSearch(finder=slow),
+               clock=lambda: now[0]).run(search_job(), str(tmp_path), lease_s=100)
+    assert out.info["title"] == "a" and old.jobs == []  # past 50 s: the fallback, not another download
+    now[0] = 0.0
+    work = tmp_path / "w"
+    work.mkdir()
+    p = pipe(old, search=SongSearch(finder=slow), clock=lambda: now[0])
+    assert p.run(search_job(), str(work), lease_s=100).info["title"] == "old"  # the first is always tried
+
+
 def test_the_worker_hands_the_lease_on(site, settings, paired, make_worker):
     now = [0.0]
 
