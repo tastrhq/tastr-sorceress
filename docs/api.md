@@ -1,4 +1,4 @@
-# tastr-sorceress API contract, v1 (2026-11-25; job log and search jobs 2026-11-26; body sizes 2026-12-03; the app on the same machine 2026-12-07; warnings 2026-12-20)
+# tastr-sorceress API contract, v1 (2026-11-25; job log and search jobs 2026-11-26; body sizes 2026-12-03; the app on the same machine 2026-12-07; warnings 2026-12-20; page facts 2026-12-21)
 
 The HTTP contract between a Tastr site and this helper. The site implements the same contract, so change it only
 together with the site.
@@ -79,6 +79,12 @@ can remove one, which revokes its key at once. The site's admin decides who may 
   `info.license` is optional and left out when the source states none: a licence link (https) or a short name, at
   most 300 characters, as the source (yt-dlp's extractor or the Internet Archive's item) gives it and never guessed.
   It is what the uploader declared, not something the helper or the site has checked. An old site ignores it.
+  `id`, `extractor`, `title`, `uploader`, `artist`, `webpage_url`, `upload_date` and `license` are what the source read
+  from the page the audio came from. From version 0.9.0 a step can't change them: the helper sends what the source said,
+  whatever the steps return. A source leaves out what it doesn't know instead of repeating `hints`, and `extractor` and
+  `id` are the music site's own (`youtube`, `<video id>`), never the tool's. `duration` is the length of the uploaded
+  file. A site that compares a find with the song it asked for can rely on this only from a helper whose heartbeat says
+  0.9.0 or later; before that a step could replace the title and artist with the names the site had asked for.
   `info.source` (string) names the source that found the audio (`yt-dlp` unless the person set up another) and
   `info.steps` (list of strings) the steps that ran on the file afterwards, in order; both are optional, short
   names from the helper's own config, for display.

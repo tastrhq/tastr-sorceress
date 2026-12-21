@@ -20,7 +20,10 @@ candidate, and for a fallback:
   folder, its size against max_bytes, its length against max_seconds when it is known, and its type against the types the
   site takes. No plugin code runs between that and the upload;
 - the info sent to the site keeps only the fields of docs/api.md, plus `source` and `steps`. For a
-  search job its `webpage_url` is the candidate's own link, the one that was fetched, whatever a plugin says.
+  search job its `webpage_url` is the candidate's own link, the one that was fetched, whatever a plugin says;
+- what the source read from the page (every field but the length) is remembered before the first step runs and sent as it
+  was, whatever the steps say: the site compares it with the song it asked for, and a step that writes the asked-for name
+  into it would make any find look right. Only the length comes from the final file, which a step may have changed.
 
 A dropped candidate's folder is deleted at once, unless it holds the fallback, so at most two candidates' files are on
 disk. The warnings of a candidate go with it: each source and step may add some to its file, and only the accepted file's
@@ -72,6 +75,7 @@ class _File:
     link: str  # what the steps see as job.url
     label: str  # how the log names it
     page: str | None = None  # the candidate's link; None for a source with only `fetch`
+    facts: dict[str, Any] = field(default_factory=dict)  # what the source read from the page, as the site is told it
     doubt: str = ""  # why its own source turned it down: a fallback from the start, no steps run yet
     ran: list[str] = field(default_factory=list)  # the steps so far; the next one is steps[len(ran)]
     warnings: list[JobWarning] = field(default_factory=list)  # so far, cleaned, each with who said it
@@ -207,8 +211,7 @@ class Pipeline:
     def _finish(self, file: _File, job: Job, limits: dict[str, int]) -> Fetched:
         """The last checks, and the file as it is sent. No plugin code may run after this."""
         fetched = check_output(check_file(file.fetched, file.folder, limits, "the pipeline"), limits)
-        info = pick_info(fetched.info)
-        info["webpage_url"] = self._page(file, info, job)
+        info = {**file.facts, "duration": pick_info(fetched.info)["duration"]}
         info["source"] = file.source
         info["steps"] = file.ran
         return Fetched(path=fetched.path, ext=fetched.ext, info=info, size=fetched.size,
@@ -307,7 +310,7 @@ class Pipeline:
         given, fetched = fetched, check_file(fetched, folder, limits, f"the source {name!r}")
         title = fetched.info.get("title")
         # No `page`: such a source may have found the audio anywhere, so only it can say where.
-        file = _File(fetched, folder, name, job.url, f"{title or 'the file'} from {name}")
+        file = _File(fetched, folder, name, job.url, f"{title or 'the file'} from {name}", facts=pick_info(fetched.info))
         file.add_warnings(name, given)
         return file
 
@@ -372,8 +375,9 @@ class Pipeline:
         return self._with_page(file, job)
 
     def _with_page(self, file: _File, job: Job) -> _File:
-        """The steps see the page the site will be told."""
+        """The steps see the page the site will be told; what the source said of it is remembered before they run."""
         file.fetched.info = {**file.fetched.info, "webpage_url": self._page(file, file.fetched.info, job)}
+        file.facts = pick_info(file.fetched.info)
         return file
 
     @staticmethod

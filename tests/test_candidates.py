@@ -192,6 +192,31 @@ def test_the_first_fallback_is_used_when_nothing_better_turns_up(tmp_path):
     assert folders(tmp_path) == ["candidate-1"]
 
 
+def test_a_fallback_is_sent_with_what_its_page_said(tmp_path):
+    """A step's fallback carries the step's own names; a source's fallback is the source's own word."""
+    class Tag(Judge):
+        def run(self, fetched, job, log):
+            named = Fetched(path=fetched.path, ext=fetched.ext, info={"title": "The song asked for", "duration": 199})
+            raise TryNext("another song", fallback=named)
+
+    out = pipe(Offers("a", "b"), steps=[Tag(), Judge()]).run(job(), str(tmp_path))
+    assert (out.info["title"], out.info["webpage_url"], out.info["duration"]) == ("a", link("a"), 199)
+
+    class Doubts(Offers):
+        def fetch_candidate(self, candidate, job, workdir, log):
+            raise TryNext("not sure", fallback=super().fetch_candidate(candidate, job, workdir, log))
+
+    def tagged(fetched):
+        return Fetched(path=fetched.path, ext=fetched.ext, info={**fetched.info, "title": "The song asked for"})
+
+    tag = Judge()
+    tag.run = lambda fetched, job, log: tagged(fetched)
+    work = tmp_path / "w"
+    work.mkdir()
+    out = pipe(Doubts("a", "b"), steps=[tag]).run(job(), str(work))
+    assert (out.info["title"], out.info["webpage_url"]) == ("a", link("a"))
+
+
 def test_a_better_candidate_beats_the_fallback(tmp_path):
     out = pipe(Offers("a", "b"), steps=[Judge("a", keep=True)]).run(job(), str(tmp_path))
     assert out.info["title"] == "b"
