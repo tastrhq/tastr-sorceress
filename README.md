@@ -137,14 +137,20 @@ sends, more: yt-dlp's own output and each file's sha256. Only the job's own line
 
 When you send a moment with no link to your fetchers (a Shazam capture, say), the site gives the helper a search
 job instead: the song's title and artist (yours, if you corrected them), any extra words you added such as
-"extended mix", and the track's length when it is known. The helper searches YouTube for them and lists every result
-in the job's log. It skips results that are another version of the song (live, remix, cover, karaoke,
+"extended mix", and the track's length when it is known. The helper asks YouTube Music for the song's results first
+(they are mostly the label's own uploads), then YouTube's video search, and lists every result in the job's log. If
+YouTube Music fails or finds nothing, the video search decides alone. It skips results that are another version of the song (live, remix, cover, karaoke,
 instrumental, acoustic, sped up, slowed, nightcore and the like), unless the song's title or your words ask for
 it. Of the results within 10 seconds (or 5 %) of the track's length, it prefers an official upload (a YouTube
 "Topic" channel, VEVO, or the artist's own channel), then one naming the artist, then one that isn't a lyric video,
 then the closest length. When no result is that close, the job fails rather than saving the wrong version: add
 words or a link and send it again. Without a known length it takes the first result with the title in it (an
-official upload first). The link it picks passes the allowlist like any other.
+official upload first). Then, because YouTube Music's results carry only a title and a link, it looks up the best song's own page (at most two
+songs per job; a song whose title lacks the wanted title is not looked up) to learn its length, channel and artist, and
+runs the same rules again. A song whose length is unknown, when the track's length is known, or that doesn't name the
+artist in its title, channel, uploader or artist field, when an artist was given, is not used. If the lookup fails it
+uses the video pick. Last it scores the song and that video out of 100 (title 50, artist 30, length 20, a little less
+for a lyric video) and takes the song unless the video scores at least 12 points more. The link it picks passes the allowlist like any other.
 
 ### What always holds
 
@@ -238,7 +244,7 @@ This is the only place the helper uses plain `http://`, and only because nothing
 - **An allowlist.** It only fetches `https://` links on youtube.com, youtu.be, music.youtube.com, soundcloud.com,
   bandcamp.com and mixcloud.com (and their subdomains). It checks every link itself before doing anything, even
   though the site checks too, and yt-dlp is limited to the extractors for those sites, so it can't be pointed at any
-  other web page. A search job runs yt-dlp's YouTube search (YouTube's extractors only) and fetches the result it
+  other web page. A search job runs yt-dlp's YouTube Music song search and YouTube video search (YouTube's extractors only) and fetches the result it
   picks after the same check.
 - **Limits.** No playlists, no live streams, nothing longer than the site's limit (3 hours by default) or bigger than
   its size limit (1 GB by default). One link at a time.
