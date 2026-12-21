@@ -70,7 +70,8 @@ Always, for every source and step, built-in or not (`tastr_sorceress/pipeline.py
   each host up through the guard, pins libcurl to that address and follows redirects itself. Keep it that way.
 - Before upload the file is re-checked: a plain file inside the job's folder, within `max_bytes`, within
   `max_seconds` when the length is known, and a type the site takes. Only the info fields in docs/api.md are sent, and
-  all but the length as the source read them from the page: a step can't change them.
+  all but the length as the source read them from the page: a step can't change them. What a step calls the song goes
+  beside them, as `tags`.
 - Temporary files are deleted after every job, whatever the outcome; only the `copy` step's folder keeps anything.
 - Plugins never get the key. Plugins are found only through the `tastr_sorceress.sources` and
   `tastr_sorceress.steps` entry points and loaded only when the config names them; a name that isn't installed

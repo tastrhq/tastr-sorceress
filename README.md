@@ -205,7 +205,8 @@ your network by mistake:
 - Before upload the file is checked again: it must be within the site's size and length limits, and a type the
   site takes (webm, m4a, mp4, opus, ogg, mp3, aac, flac or wav).
 - The site is told what the source read from the page: its title, artist, uploader and link. A step can't change those,
-  because the site uses them to check that the find is the song it asked for. Only the length is the final file's.
+  because the site uses them to check that the find is the song it asked for. Only the length is the final file's. The
+  title, artist and album a step gives are sent beside them, with the step's name, and the site may name the song after them.
 - Temporary files are deleted after every job. Only the copy step's folder keeps anything.
 - Name lookups to private and local addresses are refused, except for the hosts in `local_hosts`.
 - Plugins never get the helper's key, and the site is told which source and steps handled each link.

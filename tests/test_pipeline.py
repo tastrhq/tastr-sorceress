@@ -155,6 +155,7 @@ def test_a_step_cannot_change_what_the_page_said(tmp_path, change):
     assert out.info["duration"] == 180.5  # the length is the final file's
     assert out.info["steps"] == ["tag", "look"] and out.info["source"] == "src"
     assert seen == ["Song"]  # a later step still sees what an earlier one said
+    assert out.info["tags"] == {"title": "Song", "artist": "Artist", "from": "tag"}  # beside it, under the step's name
 
 
 def test_a_step_cannot_fill_in_what_the_page_did_not_say(tmp_path):
@@ -162,6 +163,37 @@ def test_a_step_cannot_fill_in_what_the_page_did_not_say(tmp_path):
                    steps=[("tag", RecordStep("tag", [], new_info))]).run(job(), str(tmp_path))
     assert out.info["id"] == "abc" and out.info["title"] is None and out.info["artist"] is None
     assert out.info["webpage_url"] is None and "license" not in out.info
+    assert out.info["tags"] == {"title": "Song", "artist": "Artist", "from": "tag"}
+
+
+def test_tags_are_the_last_steps_to_name_the_song(tmp_path):
+    def names(**said):
+        return lambda f: Fetched(path=f.path, ext=f.ext, info={**f.info, **said})
+
+    def run(*changes):
+        steps = [(f"s{n}", RecordStep(f"s{n}", [], change)) for n, change in enumerate(changes, 1)]
+        folder = tmp_path / str(len(os.listdir(tmp_path)))
+        folder.mkdir()
+        return Pipeline(sources=[("src", FileSource("src", info=dict(PAGE)))], steps=steps).run(job(), str(folder)).info.get("tags")
+
+    assert run() is None and run(None) is None
+    assert run(names(title="A", artist="B"), names(album="C"), None) == {"title": "A", "artist": "B", "album": "C", "from": "s2"}
+    assert run(names(title="A"), names(title=PAGE["title"])) is None  # the last word is the page's own
+    assert run(names(title=PAGE["title"], artist=PAGE["artist"])) is None  # only what the page says
+    assert run(names(title=7, artist=["B"], album=" \n ")) is None  # not names
+    assert run(names(title="A\x00\n B" + "x" * 900, artist="y" * 900)) == {"title": ("A B" + "x" * 900)[:500],
+                                                                            "artist": "y" * 300, "from": "s1"}
+
+
+def test_the_song_and_album_a_page_names_are_sent(tmp_path):
+    def info(**said):
+        folder = tmp_path / str(len(os.listdir(tmp_path)))
+        folder.mkdir()
+        return Pipeline(sources=[("src", FileSource("src", info={**PAGE, **said}))]).run(job(), str(folder)).info
+
+    got = info(track="Song", album="First\nAlbum")
+    assert (got["track"], got["album"]) == ("Song", "First Album")
+    assert not {"track", "album", "tags"} & set(info(track=None, album="  ")) and "track" not in info(track=3)
 
 
 def test_a_step_that_drops_the_length_sends_none(tmp_path):
@@ -673,7 +705,8 @@ def test_example_plugin(example, tmp_path, site, settings, paired, make_worker):
     assert (found["ext"], found["bytes"], found["info"]["source"]) == ("flac", 50, "folder")
     assert (found["info"]["title"], found["info"]["artist"]) == ("01 A Song", None)  # the file's name, not the hints
     assert (missing["info"]["source"], missing["info"]["title"]) == ("yt-dlp", "A song")
-    assert missing["info"]["steps"] == ["fill-from-hints"]
+    assert missing["info"]["steps"] == ["fill-from-hints"] and "tags" not in missing["info"]  # nothing to fill in
+    assert found["info"]["tags"] == {"artist": "Band", "from": "fill-from-hints"}
     assert (music / "01 A Song.flac").exists()  # the original stays where it is
 
 

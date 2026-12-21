@@ -23,7 +23,8 @@ candidate, and for a fallback:
   search job its `webpage_url` is the candidate's own link, the one that was fetched, whatever a plugin says;
 - what the source read from the page (every field but the length) is remembered before the first step runs and sent as it
   was, whatever the steps say: the site compares it with the song it asked for, and a step that writes the asked-for name
-  into it would make any find look right. Only the length comes from the final file, which a step may have changed.
+  into it would make any find look right. Only the length comes from the final file, which a step may have changed. A
+  title, artist or album a step gives goes beside it, as `tags`, with the step's name.
 
 A dropped candidate's folder is deleted at once, unless it holds the fallback, so at most two candidates' files are on
 disk. The warnings of a candidate go with it: each source and step may add some to its file, and only the accepted file's
@@ -44,7 +45,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator
 
 from .config import DEFAULT_CANDIDATES, FetcherConfig
-from .fetch import fetch, pick_info, public_addresses_only, url_allowed
+from .fetch import clean_name, fetch, pick_info, public_addresses_only, url_allowed
 from .plugins import (REASONS, Candidate, Fetched, FetchFailed, Job, JobWarning, NotFound, TryNext,
                       gives_candidates, make_plugin)
 from .search import SongSearch, clock
@@ -59,6 +60,10 @@ MAX_WARNINGS = 10
 WARNING_CODE = re.compile(r"[a-z0-9_]{1,40}")
 WARNING_DETAIL = 300
 WARNING_FROM = 40
+
+# What a step may say the song is, and the limits on it (docs/api.md, `info.tags`).
+TAG_FIELDS = {"title": 500, "artist": 300, "album": 500}
+TAG_FROM = 40
 
 
 def plugin_log(kind: str, name: str) -> logging.Logger:
@@ -76,9 +81,17 @@ class _File:
     label: str  # how the log names it
     page: str | None = None  # the candidate's link; None for a source with only `fetch`
     facts: dict[str, Any] = field(default_factory=dict)  # what the source read from the page, as the site is told it
+    tags: dict[str, str] = field(default_factory=dict)  # what the last step to name the song called it, and `from`: that step
     doubt: str = ""  # why its own source turned it down: a fallback from the start, no steps run yet
     ran: list[str] = field(default_factory=list)  # the steps so far; the next one is steps[len(ran)]
     warnings: list[JobWarning] = field(default_factory=list)  # so far, cleaned, each with who said it
+
+    def add_tags(self, who: str, before: dict[str, Any], given: Fetched) -> None:
+        """Note the names in the file a step gave back, when it changed any: those that aren't just what the page said."""
+        after = names(given.info)
+        if after != before:
+            said = {k: v for k, v in after.items() if v != clean_name(self.facts.get(k), TAG_FIELDS[k])}
+            self.tags = {**said, "from": who[:TAG_FROM]} if said else {}
 
     def add_warnings(self, who: str, *files: Any) -> None:
         """Take over what a source or step added: the warnings on `files` that aren't known yet."""
@@ -199,19 +212,26 @@ class Pipeline:
             log.debug("Job %s: running step %s", job.id, name)
             who = f"the step {name!r}"
             given = replace(file.fetched, warnings=list(file.warnings))
+            named = names(given.info)  # before the call: a step may change this very dict
             try:
                 fetched = self._call("step", name, step.run, given, job, plugin_log("step", name))
             except TryNext as e:
                 file.ran.append(name)
-                raise _Rejected(f"{name}: {e.reason}", self._fallback(e, name, given, file, limits, who)) from None
+                fallback = self._fallback(e, name, given, file, limits, who)
+                if fallback is not None:
+                    fallback.add_tags(name, named, fallback.fetched)
+                raise _Rejected(f"{name}: {e.reason}", fallback) from None
             file.add_warnings(name, given, fetched)  # `given` too: a step may add to it and return a new Fetched
             file.fetched = check_file(fetched, file.folder, limits, who)
+            file.add_tags(name, named, file.fetched)
             file.ran.append(name)
 
     def _finish(self, file: _File, job: Job, limits: dict[str, int]) -> Fetched:
         """The last checks, and the file as it is sent. No plugin code may run after this."""
         fetched = check_output(check_file(file.fetched, file.folder, limits, "the pipeline"), limits)
         info = {**file.facts, "duration": pick_info(fetched.info)["duration"]}
+        if file.tags:
+            info["tags"] = file.tags
         info["source"] = file.source
         info["steps"] = file.ran
         return Fetched(path=fetched.path, ext=fetched.ext, info=info, size=fetched.size,
@@ -414,6 +434,11 @@ class Pipeline:
         if not isinstance(result, returns):
             raise FetchFailed("error", f"the {kind} {name!r} returned {type(result).__name__}, not a {returns.__name__}")
         return result
+
+
+def names(info: dict[str, Any]) -> dict[str, str]:
+    """The title, artist and album in a file's info, each as the site takes them; the ones it has."""
+    return {k: text for k, limit in TAG_FIELDS.items() if (text := clean_name(info.get(k), limit))}
 
 
 def clean_warning(warning: Any, who: str) -> JobWarning | None:

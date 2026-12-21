@@ -67,11 +67,15 @@ def clean_lease(raw: object) -> float:
 def fit_done(body: dict[str, Any]) -> dict[str, Any]:
     """A `done` report as large as the site takes: when it is over JSON_MAX, the long texts in `info` are cut shorter (not
     its link or licence). Real ones are far below; only a plugin's info with thousands of characters outside ASCII gets there."""
+    def shorter(name: str, value: Any) -> Any:
+        if isinstance(value, dict):  # `tags`
+            return {k: shorter(k, v) for k, v in value.items()}
+        return value[:cut] if isinstance(value, str) and name not in ("webpage_url", "license") else value
+
     cut = 1000
     while len(json.dumps(body).encode()) > JSON_MAX and cut > 1:
         cut //= 2
-        info = {k: v[:cut] if isinstance(v, str) and k not in ("webpage_url", "license") else v for k, v in body["info"].items()}
-        body = {**body, "info": info}
+        body = {**body, "info": {k: shorter(k, v) for k, v in body["info"].items()}}
     if cut < 1000:
         log.warning("The report was larger than the site takes; cut its texts to %d characters", cut)
     return body

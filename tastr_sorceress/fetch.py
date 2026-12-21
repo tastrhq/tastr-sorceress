@@ -53,6 +53,8 @@ DEFAULT_LIMITS = {"max_seconds": 10800, "max_bytes": 1 << 30, "part_bytes": 32 <
 
 INFO_FIELDS = ("id", "extractor", "title", "duration", "uploader", "artist", "webpage_url", "upload_date")
 MAX_LICENSE = 300  # `info.license` (docs/api.md): a licence link or a short name
+NAME_FIELDS = ("track", "album")  # the song and album, when the page names them apart from its title; else left out
+MAX_NAME = 500
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _EXT = re.compile(r"^[a-z0-9]{1,10}$")
@@ -342,6 +344,13 @@ def clean_license(value: object) -> str | None:
     return text[:MAX_LICENSE] or None
 
 
+def clean_name(value: Any, limit: int = MAX_NAME) -> str | None:
+    """A name on one line, without control characters and at most `limit` long; None for anything but a text."""
+    if not isinstance(value, str):
+        return None
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())[:limit].strip() or None
+
+
 def pick_info(info: dict[str, Any]) -> dict[str, Any]:
     artist = info.get("artist")
     if not artist and isinstance(info.get("artists"), list):
@@ -350,6 +359,7 @@ def pick_info(info: dict[str, Any]) -> dict[str, Any]:
     licence = clean_license(info.get("license"))
     if licence:  # only what the site or the item itself says; left out when unknown
         out["license"] = licence
+    out.update({name: text for name in NAME_FIELDS if (text := clean_name(info.get(name)))})
     for name in INFO_FIELDS:
         value = artist if name == "artist" else info.get(name)
         if isinstance(value, str):

@@ -4,7 +4,7 @@
   sends as hints, so a song you own is used instead of fetching it. When it finds nothing it raises NotFound, and
   the helper tries the next source in your config.
 - The step `fill-from-hints` fills in the title and artist when the source didn't know them, for the steps after it: `copy`
-  names its file after the title. The site is still told only what the source said, so that it can check the find.
+  names its file after the title. The site gets them apart from what the source said, so that it can still check the find.
   (A step that writes tags into the file itself would do the same with a tagging library.)
 - The step `check-length` turns down a file whose length isn't near the one the site knows, so the helper tries the
   next find. It says what to do when there is none: `keep = true` uses the first such file after all, with a warning on

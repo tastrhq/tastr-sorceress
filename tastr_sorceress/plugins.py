@@ -51,7 +51,9 @@ A step has a `run(fetched, job, log)` method that says what it thinks of the fil
 - it raises `FetchFailed(reason, detail)` to fail the whole job.
 
 What a step puts in `info` is for the steps after it: the site is told what the source read from the page (every field but
-`duration`), so that it can check the find against the song it asked for. `duration` is the length of the file the last
+`duration`), so that it can check the find against the song it asked for. A step that knows what the song is called sets
+`title`, `artist` and `album`: the site gets those beside the page's, as `tags` with the step's name, and may name the song
+after them. `duration` is the length of the file the last
 step returned; leave it out when a step changed the length and doesn't know the new one, and the site measures it.
 
 A step sees `job.url` as the link this file came from (for a source with only `fetch`, the link it was given). It runs
@@ -166,7 +168,7 @@ class Candidate:
 class Fetched:
     """An audio file in the job's folder. `ext` is its type without the dot (`webm`, `m4a`, `flac`, ...). `info`
     holds what is known about the track, with the fields of `info` in docs/api.md (`id`, `extractor`, `title`,
-    `duration`, `uploader`, `artist`, `webpage_url`, `upload_date`); unknown fields are dropped before upload. A source
+    `duration`, `uploader`, `artist`, `webpage_url`, `upload_date`, `track`, `album`); unknown fields are dropped before upload. A source
     says what the page says and leaves out what it doesn't know; it never repeats the job's hints there.
     `size` is filled in by the helper. `warnings` are doubts about the file that the person should see; append to it."""
 
