@@ -10,7 +10,7 @@ import subprocess
 import unicodedata
 from typing import Any, Callable
 
-from .config import ConfigError
+from .config import PREFER_CHOICES, ConfigError
 from .fetch import fetch
 from .plugins import Fetched, FetchFailed, Job
 
@@ -25,14 +25,19 @@ class YtDlpSource:
 
     def __init__(self, options: dict[str, Any] | None = None, *, fetcher: Callable[..., Fetched] = fetch,
                  cache_dir: str | None = None):
+        options = dict(options or {})
+        self.prefer = options.pop("prefer", None)
         if options:
-            raise ConfigError("yt-dlp takes no options")
+            raise ConfigError("yt-dlp takes only the option prefer")
+        if self.prefer is not None and self.prefer not in PREFER_CHOICES:
+            raise ConfigError(f"[yt-dlp] prefer must be one of {', '.join(PREFER_CHOICES)}, not {self.prefer!r}")
         self.fetcher = fetcher
         self.cache_dir = cache_dir
 
     def fetch(self, job: Job, workdir: str, log: logging.Logger) -> Fetched:
         hosts = list(job.allow_hosts) if job.allow_hosts is not None else None
-        return self.fetcher(job.url, job.limits, workdir, server_hosts=hosts, cache_dir=self.cache_dir)
+        extra = {"prefer": self.prefer} if self.prefer else {}
+        return self.fetcher(job.url, job.limits, workdir, server_hosts=hosts, cache_dir=self.cache_dir, **extra)
 
 
 # --- copy --------------------------------------------------------------------

@@ -175,6 +175,16 @@ def test_impersonate_option_reaches_yt_dlp(tmp_path):
     assert "impersonate" not in ydl_options(str(tmp_path), None, 1 << 30, lambda d: None)
 
 
+def test_prefer_m4a_changes_only_the_format(tmp_path):
+    plain = ydl_options(str(tmp_path), None, 1 << 30, lambda d: None)
+    m4a = ydl_options(str(tmp_path), None, 1 << 30, lambda d: None, prefer="m4a")
+    assert plain["format"] == "bestaudio/best"
+    assert m4a["format"] == "bestaudio[ext=m4a]/bestaudio/best"
+    same = [k for k in plain if k not in ("format", "logger", "progress_hooks")]
+    assert all(plain[k] == m4a[k] for k in same) and plain.keys() == m4a.keys()
+    assert m4a["postprocessors"] == [] and m4a["allowed_extractors"] == plain["allowed_extractors"]
+
+
 def test_backoff_grows_and_caps():
     b = Backoff(base=5, cap=300)
     delays = [b.next_delay() for _ in range(10)]
@@ -230,7 +240,7 @@ def test_client_network_error():
 def test_next_job_backs_off_on_5xx(site, settings, make_worker, rec):
     KeyStore(settings.data_dir).save("sor_good")
     site.valid_keys.add("sor_good")
-    site.override["GET /jobs/next"] = (503, {"error": "busy"})
+    site.override["GET /jobs/next"] = (500, {"error": "busy"})
     w = make_worker()
     for _ in range(4):
         w.step()
@@ -364,3 +374,74 @@ def test_fetch_asks_yt_dlp_to_imitate_firefox_for_bandcamp(tmp_path):
         with pytest.raises(FetchFailed):
             fetch(url, dict(DEFAULT_LIMITS), str(tmp_path), ydl_class=Ydl)
     assert str(seen[0].get("impersonate")) == "firefox" and "impersonate" not in seen[1]
+
+
+def test_a_restarting_site_is_logged_quietly_and_waited_for(site, settings, make_worker, rec, caplog):
+    import logging
+
+    KeyStore(settings.data_dir).save("sor_good")
+    site.valid_keys.add("sor_good")
+    w = make_worker()
+    w.step()  # the site has answered
+    site.override["GET /jobs/next"] = (503, {"error": "restarting"}, 7)
+    rec.sleeps.clear()
+    with caplog.at_level(logging.INFO, logger="tastr_sorceress"):
+        w.step()
+    assert [s for s in rec.sleeps if s > 0] == [7.0]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("restarting" in r.getMessage() and r.levelno == logging.INFO for r in caplog.records)
+
+
+def test_a_restart_that_goes_on_shows_as_a_warning(site, settings, make_worker, rec, caplog):
+    import logging
+
+    KeyStore(settings.data_dir).save("sor_good")
+    site.valid_keys.add("sor_good")
+    w = make_worker()
+    w.step()
+    site.override["GET /jobs/next"] = (502, {"error": "bad_gateway"})
+    with caplog.at_level(logging.INFO, logger="tastr_sorceress"):
+        for _ in range(3):
+            w.step()
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "Asking for a job failed" in warnings[0].getMessage()
+
+
+def test_a_restart_that_goes_on_still_waits_as_long_as_the_site_asks(site, settings, make_worker, rec):
+    KeyStore(settings.data_dir).save("sor_good")
+    site.valid_keys.add("sor_good")
+    w = make_worker()
+    w.step()
+    site.override["GET /jobs/next"] = (503, {"error": "restarting"}, 60)
+    rec.sleeps.clear()
+    for _ in range(4):
+        w.step()
+    assert [s for s in rec.sleeps if s > 0] == [60.0] * 4
+
+
+def test_other_5xx_stay_warnings_and_a_dropped_connection_is_quiet_only_after_an_answer(
+        site, settings, make_worker, rec, caplog, monkeypatch):
+    import logging
+
+    KeyStore(settings.data_dir).save("sor_good")
+    site.valid_keys.add("sor_good")
+    w = make_worker()
+    site.override["GET /jobs/next"] = (500, {"error": "boom"})
+    with caplog.at_level(logging.INFO, logger="tastr_sorceress"):
+        w.step()
+    assert [r.levelno for r in caplog.records if "failed" in r.getMessage()] == [logging.WARNING]
+    caplog.clear()
+
+    def drop(*a, **k):
+        raise NetworkError("connection reset")
+
+    monkeypatch.setattr(w.client, "call", drop)
+    with caplog.at_level(logging.INFO, logger="tastr_sorceress"):
+        w.step()  # it has answered before: a restart
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    caplog.clear()
+    fresh = make_worker()  # never reached the site: a warning
+    monkeypatch.setattr(fresh.client, "call", drop)
+    with caplog.at_level(logging.INFO, logger="tastr_sorceress"):
+        fresh.step()
+    assert [r for r in caplog.records if r.levelno == logging.WARNING and "reach" in r.getMessage()]
