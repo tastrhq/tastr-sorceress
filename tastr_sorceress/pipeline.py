@@ -238,8 +238,11 @@ class Pipeline:
         kept.add_warnings(name, given, fallback)
         why = (clean_warning(JobWarning(verdict.code, verdict.reason), name)
                or clean_warning(JobWarning("fallback_used", verdict.reason or "a check turned this file down"), name))
-        if why is not None and not any((w.detail, w.origin) == (why.detail, why.origin) for w in kept.warnings):
-            kept.warnings.insert(0, why)  # first, so it is never the one cut
+        if why is not None:
+            said = next((w for w in kept.warnings if (w.detail, w.origin) == (why.detail, why.origin)), None)
+            if said is not None:  # the step gave its reason as a warning too
+                kept.warnings.remove(said)
+            kept.warnings.insert(0, said or why)  # first, so it is never the one cut
         return kept
 
     # --- the sources ---------------------------------------------------------

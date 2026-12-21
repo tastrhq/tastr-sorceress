@@ -194,7 +194,22 @@ def test_a_reason_the_step_already_gave_as_a_warning_is_not_said_twice(tmp_path)
         f.warnings.append(JobWarning("artist_mismatch", "another artist"))
         raise TryNext("another artist", fallback=f)
 
-    assert got(pipe(check).run(job(), str(tmp_path))) == [("a_found", "src"), ("artist_mismatch", "step1")]
+    assert got(pipe(check).run(job(), str(tmp_path))) == [("artist_mismatch", "step1"), ("a_found", "src")]
+
+
+def test_a_reason_the_step_already_gave_as_a_warning_is_never_the_one_cut(tmp_path):
+    def many(f):
+        f.warnings.extend(warned(*(f"w{n}" for n in range(12))))
+        return f
+
+    def check(f):
+        f.warnings.append(JobWarning("artist_mismatch", "the artist is another one"))
+        raise TryNext("the artist is another one", fallback=f)
+
+    out = pipe(many, check).run(job(), str(tmp_path))
+    assert len(out.warnings) == 10
+    assert got(out)[:3] == [("artist_mismatch", "step2"), ("a_found", "src"), ("w0", "step1")]
+    assert [w.code for w in out.warnings].count("artist_mismatch") == 1
 
 
 @pytest.mark.parametrize("bad", ["text", None, {"code": "x"}, JobWarning("Bad Code", "x"), JobWarning("a" * 41, "x"),
