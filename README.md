@@ -194,8 +194,8 @@ interface is described in [`tastr_sorceress/plugins.py`](tastr_sorceress/plugins
 (`fetch`) or offers several candidates in turn (`candidates` and `fetch_candidate`), and a step accepts a file, turns it
 down for the next one (`TryNext`) or fails the job. [`examples/plugin`](examples/plugin)
 is a small working one: a source that finds the track in a folder of music you already have, a step that fills
-in the title and artist, and a step that turns down a file of the wrong length, with a `Dockerfile` that builds your own image from the official one with the plugin and
-ffmpeg added. Rebuild your image whenever the official one updates.
+in the title and artist, and a step that turns down a file of the wrong length, with a `Dockerfile` that builds
+your own image from the official one with the plugin and ffmpeg added. Rebuild your image whenever the official one updates.
 
 A plugin runs inside the helper with the helper's permissions, so install only plugins you have read or trust.
 The checks above keep mistakes away from the site and your network; they don't make a hostile plugin safe.

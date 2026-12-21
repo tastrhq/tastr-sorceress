@@ -8,7 +8,7 @@ import pytest
 from tastr_sorceress.fetch import fetch
 from tastr_sorceress.keystore import KeyStore
 from tastr_sorceress.plugins import FetchFailed, clean_hints
-from tastr_sorceress.search import VIDEO_LEAD, find_song, other_version, pick, query_for, score
+from tastr_sorceress.search import _link, VIDEO_LEAD, find_song, other_version, pick, query_for, score
 
 LIMITS = {"max_seconds": 10800, "max_bytes": 1 << 30, "part_bytes": 5 << 20}
 
@@ -144,7 +144,7 @@ def moonpage(vid, **kw):
 
 
 def murl(vid):
-    return f"https://music.youtube.com/watch?v={vid}"
+    return f"https://www.youtube.com/watch?v={vid}"
 
 
 HINTS = {"title": "Lumen Park", "artist": "Lumen", "duration_s": 245}
@@ -297,10 +297,12 @@ def test_songs_go_through_the_same_rules_as_videos():
     for bad in (page("d", live_status="is_live"), page("d", duration=20000), page("d", title="Lumen Park (Remix)")):
         cls = ydl([song("d", "Lumen Park")], videos, {murl("d"): bad})
         assert find_song({**HINTS, "duration_s": None}, LIMITS, ydl_class=cls) == "https://www.youtube.com/watch?v=v1"
-    # the site's own list for the job narrows the songs too: music.youtube.com is not under www.youtube.com
+    # the site's own list for the job holds for the songs too, by the link that would be fetched: never looked up
     cls = ydl([song("e", "Lumen Park")], videos, {murl("e"): page("e")})
-    assert find_song(HINTS, LIMITS, server_hosts=["www.youtube.com"], ydl_class=cls) == "https://www.youtube.com/watch?v=v1"
+    with pytest.raises(FetchFailed):
+        find_song(HINTS, LIMITS, server_hosts=["music.youtube.com", "soundcloud.com"], ydl_class=cls)
     assert murl("e") not in cls.seen
+    assert find_song(HINTS, LIMITS, server_hosts=["www.youtube.com"], ydl_class=cls) == murl("e")
 
 
 def test_the_skips_and_the_scores_are_logged(caplog):

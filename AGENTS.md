@@ -38,8 +38,8 @@ By default, with no config file:
 - It fetches with the built-in `yt-dlp` source only, limited to the extractors for allowlisted sites (never the
   generic extractor), with no postprocessors and no ffmpeg. A search job (no link) runs yt-dlp's YouTube Music
   song search (music.youtube.com/search) and then its YouTube video search, with YouTube's extractors only, and looks up
-  the page of at most two song results (their own links, through the same guard) to check their length and artist. Each link it picks goes through the allowlist like any other before it is fetched; one
-  that is unavailable, live, too long or too big gives way to the next result (at most `max_candidates` per job, 3 by
+  the page of at most two song results (their own links, through the same guard) to check their length and artist. Each
+  link it picks goes through the allowlist like any other before it is fetched; one that is unavailable, live, too long or too big gives way to the next result (at most `max_candidates` per job, 3 by
   default), but a bot check stops the job. yt-dlp plugins stay off (`YTDLP_NO_PLUGINS`), whatever
   the config says.
 - Nothing is kept but the key.

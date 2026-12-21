@@ -76,10 +76,16 @@ def clock(seconds: float | None) -> str:
     return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
+_MUSIC_WATCH = re.compile(r"https://music\.youtube\.com/watch\?v=([A-Za-z0-9_-]+)(?:&.*)?")
+
+
 def _link(entry: dict[str, Any]) -> str | None:
+    """A result's link. A YouTube Music song becomes the same video's www.youtube.com link, which is what yt-dlp
+    reports as `webpage_url` once it is fetched: `done` must name the link that was picked (docs/api.md)."""
     url = entry.get("webpage_url") or entry.get("url")
     if isinstance(url, str) and url.startswith("https://"):
-        return url
+        music = _MUSIC_WATCH.fullmatch(url)
+        return f"https://www.youtube.com/watch?v={music[1]}" if music else url
     vid = entry.get("id")
     if isinstance(vid, str) and re.fullmatch(r"[A-Za-z0-9_-]{6,20}", vid):
         return f"https://www.youtube.com/watch?v={vid}"

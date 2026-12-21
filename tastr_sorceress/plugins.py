@@ -34,7 +34,8 @@ way, whether or not it also has a `fetch`):
 - `fetch_candidate(candidate, job, workdir, log)` writes that candidate's audio into `workdir`, a new empty folder for
   each candidate, and returns a `Fetched`. The helper calls it only once the candidate's link has passed the allowlist.
   It raises `TryNext(reason)` (or `NotFound`) when this one can't be had but the next may, and `FetchFailed` to fail
-  the job. An `info` without a `webpage_url` gets the candidate's link.
+  the job. In a search job the helper sets `webpage_url` in `info` to the candidate's `url`; for a job with a link
+  it does so when there is none.
 
 A step has a `run(fetched, job, log)` method that says what it thinks of the file:
 

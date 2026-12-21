@@ -17,8 +17,8 @@ candidate, and for a fallback:
   inside it (so no plugin can make the helper upload a file from elsewhere on the machine), no bigger than max_bytes;
 - after the last step, the file is checked again: size against max_bytes, length against max_seconds when it is
   known, and the type against the types the site takes;
-- the info sent to the site keeps only the fields of docs/api.md, plus `source` and `steps`. Its `webpage_url` is the
-  link really fetched: what the source says it is, or else the candidate's.
+- the info sent to the site keeps only the fields of docs/api.md, plus `source` and `steps`. For a
+  search job its `webpage_url` is the candidate's own link, the one that was fetched, whatever a plugin says.
 
 A dropped candidate's folder is deleted at once, unless it holds the fallback, so at most two candidates' files are on
 disk. The worker deletes the job's folder afterwards, whatever the outcome.
@@ -59,7 +59,7 @@ class _File:
     source: str
     link: str | None  # what the steps of a search job see as job.url
     label: str  # how the log names it
-    page: str | None = None  # the candidate's link, for an info that names none
+    page: str | None = None  # the candidate's link; None for a source with only `fetch`
     ran: list[str] = field(default_factory=list)  # the steps so far; the next one is steps[len(ran)]
 
 
@@ -169,7 +169,7 @@ class Pipeline:
             file.ran.append(name)
         fetched = check_output(file.fetched, limits)
         info = pick_info(fetched.info)
-        info["webpage_url"] = info["webpage_url"] or file.page
+        info["webpage_url"] = self._page(file, info, job)
         info["source"] = file.source
         info["steps"] = file.ran
         return Fetched(path=fetched.path, ext=fetched.ext, info=info, size=fetched.size)
@@ -298,8 +298,15 @@ class Pipeline:
             shutil.rmtree(folder, ignore_errors=True)
             return None
         fetched = check_file(fetched, folder, limits, f"the source {name!r}")
-        fetched.info = {**fetched.info, "webpage_url": fetched.info.get("webpage_url") or candidate.url}
-        return _File(fetched, folder, name, candidate.url, label, page=candidate.url)
+        file = _File(fetched, folder, name, candidate.url, label, page=candidate.url)
+        fetched.info = {**fetched.info, "webpage_url": self._page(file, fetched.info, job)}
+        return file
+
+    @staticmethod
+    def _page(file: _File, info: dict[str, Any], job: Job) -> Any:
+        """What `webpage_url` says. For a search job's candidate always the link that was picked (docs/api.md), which is
+        the one that passed the allowlist; for a job with a link, the source may name the page behind it."""
+        return file.page if file.page and job.search else info.get("webpage_url") or file.page
 
     def _refuse(self, name: str, link: object, hunt: _Hunt) -> None:
         log.warning("Job %s: refusing a link from %s that is not on the allowlist: %.200r", hunt.job_id, name, link)
