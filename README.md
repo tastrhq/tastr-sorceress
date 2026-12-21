@@ -96,6 +96,10 @@ sources = ["yt-dlp"]
 # "copy". The default is none.
 steps = ["convert", "copy"]
 
+# How many finds to try for one job, over all sources, when a step turns one down as the wrong song or a
+# search result can't be fetched. 1 to 10; the default is 3.
+max_candidates = 3
+
 # The copy step keeps a copy of every file in this folder, named after the track's title. It never
 # writes outside the folder and never overwrites a file (a second copy gets " (2)" added).
 [copy]
@@ -106,6 +110,16 @@ folder = "/copies"
 [convert]
 format = "flac"
 # bitrate = "192k"   # for mp3, opus and m4a (defaults 192k, 160k, 192k); flac is lossless
+
+# Which audio yt-dlp picks. Left out, it takes the best there is, which on YouTube is often Opus (a .webm
+# file) that CDJs and rekordbox can't play. prefer = "m4a" asks for the best m4a (AAC) stream and falls
+# back to the best audio if a track has none. Nothing is converted and ffmpeg isn't needed.
+#
+# A search job asks the Internet Archive (only an item that is one track) after YouTube, when YouTube has
+# nothing left to try and your site's list names archive.org. archive = false turns that off.
+# [yt-dlp]
+# prefer = "m4a"
+# archive = false
 
 # Hosts on your own network that a plugin may reach, such as a Lidarr or slskd server or a NAS.
 # Everything else that resolves to a private or local address stays off limits, and yt-dlp never gets
@@ -118,7 +132,9 @@ local_hosts = ["lidarr.lan", "192.168.1.20:8686"]
 # url = "http://lidarr.lan:8686"
 ```
 
-A step that fails, or a source that fails in a way other than "not found", fails the job, and the site shows why.
+A step that fails, or a source that fails in a way other than "not found", fails the job, and the site shows why. A
+step can also turn a file down as the wrong song: then the helper tries the next find
+([below](#when-a-find-is-the-wrong-song)).
 
 ### Following a job
 
@@ -131,23 +147,61 @@ sends, more: yt-dlp's own output and each file's sha256. Only the job's own line
 
 When you send a moment with no link to your fetchers (a Shazam capture, say), the site gives the helper a search
 job instead: the song's title and artist (yours, if you corrected them), any extra words you added such as
-"extended mix", and the track's length when it is known. The helper searches YouTube for them and lists every result
-in the job's log. It skips results that are another version of the song (live, remix, cover, karaoke,
+"extended mix", and the track's length when it is known. The helper asks YouTube Music for the song's results first
+(they are mostly the label's own uploads), then YouTube's video search, and lists every result in the job's log. If
+YouTube Music fails or finds nothing, the video search decides alone. It skips results that are another version of the song (live, remix, cover, karaoke,
 instrumental, acoustic, sped up, slowed, nightcore and the like), unless the song's title or your words ask for
 it. Of the results within 10 seconds (or 5 %) of the track's length, it prefers an official upload (a YouTube
 "Topic" channel, VEVO, or the artist's own channel), then one naming the artist, then one that isn't a lyric video,
 then the closest length. When no result is that close, the job fails rather than saving the wrong version: add
 words or a link and send it again. Without a known length it takes the first result with the title in it (an
-official upload first). The link it picks passes the allowlist like any other.
+official upload first). Then, because YouTube Music's results carry only a title and a link, it looks up the best song's own page (at most two
+songs per job; a song whose title lacks the wanted title is not looked up) to learn its length, channel and artist, and
+runs the same rules again. A song whose length is unknown, when the track's length is known, or that doesn't name the
+artist in its title, channel, uploader or artist field, when an artist was given, is not used. If the lookup fails it
+uses the video pick. Last it scores the song and that video out of 100 (title 50, artist 30, length 20, a little less
+for a lyric video) and takes the song unless the video scores at least 12 points more. The link it picks passes the allowlist like any other.
+
+When YouTube has no result left to try, and the site's list for the job names archive.org (an older site's doesn't),
+the helper asks the Internet Archive's public search (no key) for items whose title has the song's words, and sends it
+only those words. It keeps the items that are one track (an item with several files is skipped), that aren't another
+version, and whose own page, looked up like a song's (at most two), has a length near the track's and names the artist.
+So that a few YouTube results that fail can't use every try, YouTube gives at most `max_candidates - 1` results while
+this is on. The Archive is fetched with yt-dlp's own Archive extractor alone. If its search fails, the job goes on as if
+it had no such results. `[yt-dlp] archive = false` turns it off. The licence an item or a CC-licensed YouTube video
+declares is passed to the site as `info.license` (the helper states what the source says and never decides one). The
+Archive's [terms of use](https://archive.org/about/terms.php) limit use of its collection to noninfringing or fair use
+and say a declared licence governs its item: what you fetch from it is yours to use as that licence and your law allow.
+
+If that result can't be fetched (it is gone, live, too long or too big), the helper goes on to the next one by the same
+rules. When YouTube asks it to prove it isn't a bot it stops, since the next result would meet the same question.
+
+### When a find is the wrong song
+
+A step can check the file and turn it down, for example because its length or its sound doesn't match the track. The
+helper then drops that file and tries the next find: the next search result, then the next source. The job's log says
+for each one what it was, its link and why it was dropped. It stops after `max_candidates` finds, or once half of the
+time the site gives a job is gone, so there is time left to upload. If nothing better turned up, the first file a step
+turned down but said may be used after all is taken, and the site shows the reason as a warning; if there is none, the job
+fails and the site shows the reasons.
+
+Put steps that check before `copy` and `convert`, or files that are turned down later are copied and converted too.
+None of the built-in steps turns a file down; [`examples/plugin`](examples/plugin) has one that does.
+
+### Warnings
+
+A source or step can accept a file and still have a doubt about it: the artist in the file is another one, say, or some
+tags couldn't be written. It adds a warning, and the site shows it with the finished upload. The helper sends at most
+10 per job and also logs each one. The built-in sources and steps add none.
 
 ### What always holds
 
 Whatever sources and steps you use, the helper keeps these rules, so a custom setup can't hurt your account or
 your network by mistake:
 
-- The link must pass the allowlist before any source runs; for a search job, that is the link the YouTube search
-  picked. A source that searches for the song instead gets the same job, with the title, artist, your extra words
-  and length the site knows as hints.
+- A link must pass the allowlist before anything is fetched from it: the job's own link before any source runs, and
+  every link a source or the YouTube search comes up with. A source that searches for the song itself gets the title,
+  artist, your extra words and length the site knows as hints.
 - Before upload the file is checked again: it must be within the site's size and length limits, and a type the
   site takes (webm, m4a, mp4, opus, ogg, mp3, aac, flac or wav).
 - Temporary files are deleted after every job. Only the copy step's folder keeps anything.
@@ -158,10 +212,12 @@ your network by mistake:
 
 Other sources and steps come as Python packages that register themselves under the entry point groups
 `tastr_sorceress.sources` and `tastr_sorceress.steps`; the helper loads only the ones your config names. The
-interface is described in [`tastr_sorceress/plugins.py`](tastr_sorceress/plugins.py). [`examples/plugin`](examples/plugin)
-is a small working one: a source that finds the track in a folder of music you already have, and a step that fills
-in the title and artist, with a `Dockerfile` that builds your own image from the official one with the plugin and
-ffmpeg added. Rebuild your image whenever the official one updates.
+interface is described in [`tastr_sorceress/plugins.py`](tastr_sorceress/plugins.py): a source either finds one file
+(`fetch`) or offers several candidates in turn (`candidates` and `fetch_candidate`), and a step accepts a file, turns it
+down for the next one (`TryNext`) or fails the job. [`examples/plugin`](examples/plugin)
+is a small working one: a source that finds the track in a folder of music you already have, a step that fills
+in the title and artist, and a step that turns down a file of the wrong length, with a `Dockerfile` that builds
+your own image from the official one with the plugin and ffmpeg added. Rebuild your image whenever the official one updates.
 
 A plugin runs inside the helper with the helper's permissions, so install only plugins you have read or trust.
 The checks above keep mistakes away from the site and your network; they don't make a hostile plugin safe.
@@ -230,10 +286,11 @@ This is the only place the helper uses plain `http://`, and only because nothing
   anything else on the site, and the site only stores a hash of the key. Removing the helper on the site revokes the
   key at once.
 - **An allowlist.** It only fetches `https://` links on youtube.com, youtu.be, music.youtube.com, soundcloud.com,
-  bandcamp.com and mixcloud.com (and their subdomains). It checks every link itself before doing anything, even
+  bandcamp.com, mixcloud.com and archive.org (and their subdomains). It checks every link itself before doing anything, even
   though the site checks too, and yt-dlp is limited to the extractors for those sites, so it can't be pointed at any
-  other web page. A search job runs yt-dlp's YouTube search (YouTube's extractors only) and fetches the result it
-  picks after the same check.
+  other web page. A search job runs yt-dlp's YouTube Music song search and YouTube video search (YouTube's extractors only) and fetches the result it
+  picks after the same check; when YouTube has nothing left it may also ask the Internet Archive's public search with the
+  song's title words, and fetch an item with yt-dlp's Archive extractor only.
 - **Limits.** No playlists, no live streams, nothing longer than the site's limit (3 hours by default) or bigger than
   its size limit (1 GB by default). One link at a time.
 - **No open ports.** It only makes outgoing HTTPS connections, to your Tastr site and to the music sites.

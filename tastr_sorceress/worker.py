@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -20,7 +21,7 @@ from .keystore import KeyStore
 from .pairing import pair
 from .pipeline import Pipeline, build_pipeline
 from .plugins import Job, clean_hints
-from .search import find_song
+from .search import one_result
 from .upload import LeaseLost, UploadError, job_path, sha256_file, upload_parts
 
 log = logging.getLogger(__name__)
@@ -31,6 +32,12 @@ LONG_POLL_S = 25
 MIN_POLL_GAP = 5.0  # if the site answers "no job" at once, wait this long before asking again
 MAX_QUIET_WAIT = 900.0  # the longest Retry-After a "no job" answer is honoured for (the site's quiet mode asks 300)
 NOT_ON_WAIT = 300.0
+RESTART_STATUSES = (502, 503, 504)  # what the site answers while it restarts
+RESTART_WAIT = 5.0  # the wait when the site doesn't say how long
+MAX_RESTART_WAIT = 60.0  # the longest Retry-After honoured for a restart
+RESTART_QUIET_TRIES = 3  # in a row: the third is logged as a warning, so a long outage shows
+JSON_MAX = 64 * 1024  # the largest JSON body the site takes (docs/api.md)
+DEFAULT_LEASE_S = 900.0  # when the site doesn't say (docs/api.md)
 MAX_REPORT_WAIT = 600.0  # the longest Retry-After a done/failed report honours between tries
 
 
@@ -51,6 +58,25 @@ def _version_tuple(v: object) -> tuple[int, ...]:
     return tuple(out)
 
 
+def clean_lease(raw: object) -> float:
+    """How long the site leases the job for, in seconds."""
+    ok = isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0
+    return float(raw) if ok else DEFAULT_LEASE_S
+
+
+def fit_done(body: dict[str, Any]) -> dict[str, Any]:
+    """A `done` report as large as the site takes: when it is over JSON_MAX, the long texts in `info` are cut shorter (not
+    its link or licence). Real ones are far below; only a plugin's info with thousands of characters outside ASCII gets there."""
+    cut = 1000
+    while len(json.dumps(body).encode()) > JSON_MAX and cut > 1:
+        cut //= 2
+        info = {k: v[:cut] if isinstance(v, str) and k not in ("webpage_url", "license") else v for k, v in body["info"].items()}
+        body = {**body, "info": info}
+    if cut < 1000:
+        log.warning("The report was larger than the site takes; cut its texts to %d characters", cut)
+    return body
+
+
 class Worker:
     def __init__(
         self,
@@ -60,7 +86,7 @@ class Worker:
         keystore: KeyStore | None = None,
         pipeline: Pipeline | None = None,
         fetcher: Callable[..., Any] = fetch,
-        searcher: Callable[..., str] = find_song,
+        searcher: Callable[..., str] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         out: Callable[[str], None] = lambda s: print(s, flush=True),
@@ -81,14 +107,17 @@ class Worker:
         self.long_poll_s = long_poll_s
         self.min_poll_gap = min_poll_gap
         self.part_attempts = part_attempts
-        self.searcher = searcher
         self.local_app = is_local_app(settings.url)
         self.backoff = Backoff()  # the site answered, but not with a job
         self.offline = for_site(self.local_app)  # the site didn't answer at all
+        self.site_answered = False  # the site has answered at least once since this helper started
+        self.restarts = 0  # restart-like answers or drops in a row
         self.lost_key = threading.Event()
         self.cache_dir = self.cache_dir_for(settings)
         # With no pipeline given, today's behaviour: yt-dlp alone (`fetcher` stands in for it in tests).
         self.pipeline = pipeline or build_pipeline(cache_dir=self.cache_dir, fetcher=fetcher)
+        if searcher is not None:  # a function that finds one link stands in for the YouTube search (in tests)
+            self.pipeline.search.finder = one_result(searcher)
 
     @staticmethod
     def cache_dir_for(settings: Settings) -> str:
@@ -151,11 +180,19 @@ class Worker:
         try:
             resp = self.client.call("GET", f"/jobs/next?wait={self.long_poll_s}", timeout=self.long_poll_s + 30)
         except NetworkError as e:
+            if self.site_answered and self._restarting(None):
+                return None
             delay = self.offline.next_delay()
             log.warning("Can't reach %s (%s); trying again in %.0f s", cant_reach(self.settings.url, self.local_app), e, delay)
             self.sleep(delay)
             return None
         self.offline.reset()  # it answered
+        self.site_answered = True
+        if resp.status in RESTART_STATUSES:
+            if self._restarting(resp.retry_after):
+                return None
+        else:
+            self.restarts = 0
         if resp.status == 200 and isinstance(resp.data.get("job_id"), str) and resp.data["job_id"]:
             self.backoff.reset()
             return resp.data
@@ -182,9 +219,23 @@ class Worker:
             self.sleep(resp.retry_after or 60.0)
             return None
         delay = self.backoff.next_delay()
+        if resp.status in RESTART_STATUSES and resp.retry_after:  # a restart that goes on: still not before it asks
+            delay = max(delay, min(resp.retry_after, MAX_RESTART_WAIT))
         log.warning("Asking for a job failed (%s); trying again in %.0f s", resp.describe(), delay)
         self.sleep(delay)
         return None
+
+    def _restarting(self, retry_after: float | None) -> bool:
+        """The site is most likely restarting (502-504, or a connection that dropped after it had answered): say so
+        quietly and ask again. True when handled; False once it has gone on for RESTART_QUIET_TRIES in a row, so a
+        long outage falls through to the warnings."""
+        self.restarts += 1
+        if self.restarts >= RESTART_QUIET_TRIES:
+            return False
+        delay = RESTART_WAIT if not retry_after else min(max(retry_after, 1.0), MAX_RESTART_WAIT)
+        log.info("The site is restarting; asking again in %.0f s", delay)
+        self.sleep(delay)
+        return True
 
     def _post(self, path: str, body: dict[str, Any], attempts: int = 4) -> Response | None:
         backoff = Backoff(base=2.0, cap=60.0)
@@ -226,39 +277,35 @@ class Worker:
         hints = clean_hints(job.get("hints"))
         log.info("Job %s (%s) taken%s", job_id, job.get("purpose") or "fetch",
                  f"; hints: {', '.join(f'{k} {v!r}' for k, v in hints.items())}" if hints else "")
-        if job.get("search") is True and url is None:
-            # No link: find one with a YouTube search on the hints. The pick still passes the allowlist below.
-            try:
-                url = self.searcher(hints, limits, server_hosts=server_hosts, cache_dir=self.cache_dir)
-            except FetchFailed as e:
-                self.report_failed(job_id, e.reason, e.detail)
-                return
-            except Exception as e:
-                log.exception("Job %s: the search failed", job_id)
-                self.report_failed(job_id, "error", f"search: {type(e).__name__}: {e}"[:500])
-                return
-        # The allowlist comes before anything is fetched or written: nothing is for a refused link.
-        if not url_allowed(url, server_hosts):
+        search = job.get("search") is True and url is None
+        # The allowlist comes before anything is fetched or written: nothing is for a refused link. A search job has no
+        # link yet; the pipeline checks each one its sources come up with.
+        if not search and not url_allowed(url, server_hosts):
             log.warning("Refusing job %s: the link is not on the allowlist", job_id)
             self.report_failed(job_id, "not_allowed", "the link is not an https link to an allowed site")
             return
         # What plugins see of the job. Never the key.
         plugin_job = Job(id=job_id, url=url, limits=dict(limits), hints=hints,
-                         allow_hosts=tuple(str(h) for h in server_hosts) if server_hosts is not None else None)
-        log.info("Job %s: fetching %s with %s", job_id, url, self.pipeline.describe())
+                         allow_hosts=tuple(str(h) for h in server_hosts) if server_hosts is not None else None,
+                         search=search)
+        log.info("Job %s: fetching %s with %s", job_id, "the song" if search else url, self.pipeline.describe())
         os.makedirs(self.settings.tmp_dir, exist_ok=True)
         workdir = tempfile.mkdtemp(prefix=JOB_DIR_PREFIX, dir=self.settings.tmp_dir)
         try:
-            fetched = self.pipeline.run(plugin_job, workdir)
+            fetched = self.pipeline.run(plugin_job, workdir, lease_s=clean_lease(job.get("lease_s")))
             log.info("Job %s: got %s (%.1f MB, .%s) from %s%s", job_id, fetched.info.get("title") or "the audio",
                      fetched.size / 1e6, fetched.ext, fetched.info.get("source"),
                      f", then {', '.join(fetched.info['steps'])}" if fetched.info.get("steps") else "")
+            for w in fetched.warnings:
+                log.warning("Job %s: %s says: %s (%s)", job_id, w.origin, w.detail, w.code)
             sha = sha256_file(fetched.path)
             log.debug("Job %s: sha256 %s", job_id, sha)
             parts = upload_parts(self.client, job_id, fetched.path, fetched.size, limits["part_bytes"],
                                  attempts=self.part_attempts, sleep=self.sleep)
             body = {"parts": parts, "bytes": fetched.size, "sha256": sha, "ext": fetched.ext, "info": fetched.info}
-            resp = self._post(job_path(job_id, "done"), body)
+            if fetched.warnings:  # a site that doesn't know the field ignores it
+                body["warnings"] = [{"code": w.code, "detail": w.detail, "from": w.origin} for w in fetched.warnings]
+            resp = self._post(job_path(job_id, "done"), fit_done(body))
             if resp is None:
                 log.error("Job %s: could not report it done; the site will hand it out again", job_id)
             elif resp.status == 200:

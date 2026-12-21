@@ -29,15 +29,30 @@ ALLOW_HOSTS = (
     "soundcloud.com",
     "bandcamp.com",
     "mixcloud.com",
+    "archive.org",
 )
 
 # yt-dlp extractor names (regexes, matched in full). The generic extractor, which
 # would fetch from any web page, is never loaded.
 EXTRACTORS = [r"youtube(:.+)?", r"soundcloud(:.+)?", r"bandcamp(:.+)?", r"mixcloud(:.+)?"]
+# A link on archive.org loads this one extractor and no other (not even `web.archive:youtube`, which reads old
+# YouTube pages from the Wayback Machine).
+ARCHIVE_EXTRACTORS = [r"archive\.org"]
+
+
+def extractors_for(url: str) -> list[str]:
+    """The extractors yt-dlp may load for this link: the Internet Archive's alone for a link on archive.org, else the
+    others. (The generic extractor is in neither.)"""
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    if host == "archive.org" or host.endswith(".archive.org"):
+        return list(ARCHIVE_EXTRACTORS)
+    return list(EXTRACTORS)
+
 
 DEFAULT_LIMITS = {"max_seconds": 10800, "max_bytes": 1 << 30, "part_bytes": 32 << 20}
 
 INFO_FIELDS = ("id", "extractor", "title", "duration", "uploader", "artist", "webpage_url", "upload_date")
+MAX_LICENSE = 300  # `info.license` (docs/api.md): a licence link or a short name
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _EXT = re.compile(r"^[a-z0-9]{1,10}$")
@@ -244,8 +259,13 @@ def impersonate_for(url: str) -> str | None:
     return None
 
 
-def ydl_options(workdir: str, cache_dir: str | None, max_bytes: int, hook, impersonate: str | None = None) -> dict[str, Any]:
-    options = _base_options(workdir, cache_dir, max_bytes, hook)
+FORMATS = {None: "bestaudio/best", "m4a": "bestaudio[ext=m4a]/bestaudio/best"}  # [yt-dlp] prefer -> yt-dlp format
+
+
+def ydl_options(workdir: str, cache_dir: str | None, max_bytes: int, hook, impersonate: str | None = None,
+                prefer: str | None = None, extractors: list[str] | None = None) -> dict[str, Any]:
+    options = _base_options(workdir, cache_dir, max_bytes, hook, extractors)
+    options["format"] = FORMATS[prefer]
     if impersonate:
         from yt_dlp.networking.impersonate import ImpersonateTarget
 
@@ -253,12 +273,13 @@ def ydl_options(workdir: str, cache_dir: str | None, max_bytes: int, hook, imper
     return options
 
 
-def _base_options(workdir: str, cache_dir: str | None, max_bytes: int, hook) -> dict[str, Any]:
+def _base_options(workdir: str, cache_dir: str | None, max_bytes: int, hook,
+                  extractors: list[str] | None = None) -> dict[str, Any]:
     return {
         "format": "bestaudio/best",
         "noplaylist": True,
         "extract_flat": "in_playlist",  # never resolve playlist entries; playlists are refused
-        "allowed_extractors": list(EXTRACTORS),
+        "allowed_extractors": list(extractors or EXTRACTORS),
         "outtmpl": {"default": os.path.join(workdir, "audio.%(ext)s")},
         "paths": {"home": workdir, "temp": workdir},
         "postprocessors": [],  # no ffmpeg: keep the native audio format
@@ -313,11 +334,22 @@ def _describe(info: dict[str, Any]) -> None:
                  f", about {size / 1e6:.1f} MB" if isinstance(size, (int, float)) else "")
 
 
+def clean_license(value: object) -> str | None:
+    """A licence as the source states it (a link or a name), cut to MAX_LICENSE; None when there is none. Never guessed."""
+    if not isinstance(value, str):
+        return None
+    text = "".join(ch for ch in value if ch.isprintable()).strip()
+    return text[:MAX_LICENSE] or None
+
+
 def pick_info(info: dict[str, Any]) -> dict[str, Any]:
     artist = info.get("artist")
     if not artist and isinstance(info.get("artists"), list):
         artist = ", ".join(str(a) for a in info["artists"])
     out: dict[str, Any] = {}
+    licence = clean_license(info.get("license"))
+    if licence:  # only what the site or the item itself says; left out when unknown
+        out["license"] = licence
     for name in INFO_FIELDS:
         value = artist if name == "artist" else info.get(name)
         if isinstance(value, str):
@@ -338,6 +370,7 @@ def fetch(
     server_hosts: Iterable[str] | None = None,
     cache_dir: str | None = None,
     ydl_class=None,
+    prefer: str | None = None,
 ) -> Fetched:
     """Fetch the audio of one link into `workdir`. Raises FetchFailed with a reason."""
     if not url_allowed(url, server_hosts):
@@ -366,7 +399,7 @@ def fetch(
                 log.info("Downloaded %d%% (%.1f of %.1f MB%s)", quarter * 25, got / 1e6, total / 1e6,
                          f", {speed / 1e6:.1f} MB/s" if isinstance(speed, (int, float)) and speed else "")
 
-    options = ydl_options(workdir, cache_dir, max_bytes, hook, impersonate_for(url))
+    options = ydl_options(workdir, cache_dir, max_bytes, hook, impersonate_for(url), prefer, extractors_for(url))
     with public_addresses_only(), ydl_class(options) as ydl:
         try:
             info = ydl.extract_info(url, download=False)

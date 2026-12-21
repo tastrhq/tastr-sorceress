@@ -236,7 +236,7 @@ def test_a_step_must_return_fetched(tmp_path):
 
 
 def test_job_never_carries_the_key():
-    assert set(Job.__dataclass_fields__) == {"id", "url", "limits", "hints", "allow_hosts"}
+    assert set(Job.__dataclass_fields__) == {"id", "url", "limits", "hints", "allow_hosts", "search"}
 
 
 # --- the worker --------------------------------------------------------------
@@ -580,6 +580,21 @@ def test_yt_dlp_source_passes_the_job_through(tmp_path):
     src.fetch(job(allow_hosts=("youtube.com",)), str(tmp_path), LOG)
     assert seen == {"url": "https://www.youtube.com/watch?v=abc", "limits": LIMITS, "workdir": str(tmp_path),
                     "server_hosts": ["youtube.com"], "cache_dir": "/c"}
+
+
+def test_yt_dlp_source_hands_prefer_to_the_fetcher(tmp_path):
+    seen = {}
+
+    def fetcher(url, limits, workdir, *, server_hosts=None, cache_dir=None, prefer=None):
+        seen["prefer"] = prefer
+        return Fetched(path=write(workdir, "audio.m4a"), ext="m4a", info={})
+
+    YtDlpSource({"prefer": "m4a"}, fetcher=fetcher).fetch(job(), str(tmp_path), LOG)
+    assert seen == {"prefer": "m4a"}
+    with pytest.raises(ConfigError, match="prefer must be one of"):
+        YtDlpSource({"prefer": "opus"})
+    with pytest.raises(ConfigError, match="only the options prefer and archive"):
+        YtDlpSource({"other": 1})
 
 
 # --- the example plugin in examples/ ------------------------------------------
