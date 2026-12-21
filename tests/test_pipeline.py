@@ -121,8 +121,55 @@ def test_steps_run_in_order(tmp_path):
     out = p.run(job(), str(tmp_path))
     assert record == ["one", "two", "three"]
     assert out.ext == "flac"  # an odd type from the source is fine once a step fixes it
-    assert out.info["artist"] == "Tagged"
     assert out.info["steps"] == ["one", "two", "three"] and out.info["source"] == "src"
+
+
+PAGE = {"id": "abc", "extractor": "youtube", "title": "Song (Karaoke Version)", "uploader": "Sing Along",
+        "artist": "Sing Along", "webpage_url": "https://www.youtube.com/watch?v=abc", "upload_date": "20240101",
+        "license": "https://creativecommons.org/licenses/by/4.0/"}
+CLAIMS = {"id": "other", "extractor": "tagger", "title": "Song", "uploader": "Artist - Topic", "artist": "Artist",
+          "webpage_url": "https://www.youtube.com/watch?v=other", "upload_date": "19990101", "license": "mine"}
+
+
+def new_info(f):
+    return Fetched(path=f.path, ext=f.ext, info={**CLAIMS, "duration": 180.5})
+
+
+def same_info(f):
+    f.info.update(CLAIMS, duration=180.5)  # the same dict the source returned
+    return f
+
+
+@pytest.mark.parametrize("change", [new_info, same_info])
+def test_a_step_cannot_change_what_the_page_said(tmp_path, change):
+    seen = []
+
+    def look(f):
+        seen.append(f.info["title"])
+        return f
+
+    out = Pipeline(sources=[("src", FileSource("src", info={**PAGE, "duration": 200}))],
+                   steps=[("tag", RecordStep("tag", [], change)), ("look", RecordStep("look", [], look))],
+                   ).run(job(), str(tmp_path))
+    assert {k: out.info[k] for k in PAGE} == PAGE
+    assert out.info["duration"] == 180.5  # the length is the final file's
+    assert out.info["steps"] == ["tag", "look"] and out.info["source"] == "src"
+    assert seen == ["Song"]  # a later step still sees what an earlier one said
+
+
+def test_a_step_cannot_fill_in_what_the_page_did_not_say(tmp_path):
+    out = Pipeline(sources=[("src", FileSource("src", info={"id": "abc", "duration": 200}))],
+                   steps=[("tag", RecordStep("tag", [], new_info))]).run(job(), str(tmp_path))
+    assert out.info["id"] == "abc" and out.info["title"] is None and out.info["artist"] is None
+    assert out.info["webpage_url"] is None and "license" not in out.info
+
+
+def test_a_step_that_drops_the_length_sends_none(tmp_path):
+    """The step may have changed the file, so the source's length may be wrong: the site then measures it."""
+    out = Pipeline(sources=[("src", FileSource("src", info={**PAGE, "duration": 200}))],
+                   steps=[("cut", RecordStep("cut", [], lambda f: Fetched(path=f.path, ext=f.ext, info={})))],
+                   ).run(job(), str(tmp_path))
+    assert out.info["duration"] is None and out.info["title"] == PAGE["title"]
 
 
 def test_info_keeps_only_api_fields(tmp_path):
@@ -624,6 +671,7 @@ def test_example_plugin(example, tmp_path, site, settings, paired, make_worker):
     w.step()
     found, missing = site.done["found"], site.done["missing"]
     assert (found["ext"], found["bytes"], found["info"]["source"]) == ("flac", 50, "folder")
+    assert (found["info"]["title"], found["info"]["artist"]) == ("01 A Song", None)  # the file's name, not the hints
     assert (missing["info"]["source"], missing["info"]["title"]) == ("yt-dlp", "A song")
     assert missing["info"]["steps"] == ["fill-from-hints"]
     assert (music / "01 A Song.flac").exists()  # the original stays where it is

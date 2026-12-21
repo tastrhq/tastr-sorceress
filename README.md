@@ -204,6 +204,8 @@ your network by mistake:
   artist, your extra words and length the site knows as hints.
 - Before upload the file is checked again: it must be within the site's size and length limits, and a type the
   site takes (webm, m4a, mp4, opus, ogg, mp3, aac, flac or wav).
+- The site is told what the source read from the page: its title, artist, uploader and link. A step can't change those,
+  because the site uses them to check that the find is the song it asked for. Only the length is the final file's.
 - Temporary files are deleted after every job. Only the copy step's folder keeps anything.
 - Name lookups to private and local addresses are refused, except for the hosts in `local_hosts`.
 - Plugins never get the helper's key, and the site is told which source and steps handled each link.
@@ -216,7 +218,7 @@ interface is described in [`tastr_sorceress/plugins.py`](tastr_sorceress/plugins
 (`fetch`) or offers several candidates in turn (`candidates` and `fetch_candidate`), and a step accepts a file, turns it
 down for the next one (`TryNext`) or fails the job. [`examples/plugin`](examples/plugin)
 is a small working one: a source that finds the track in a folder of music you already have, a step that fills
-in the title and artist, and a step that turns down a file of the wrong length, with a `Dockerfile` that builds
+in the title and artist for the steps after it, and a step that turns down a file of the wrong length, with a `Dockerfile` that builds
 your own image from the official one with the plugin and ffmpeg added. Rebuild your image whenever the official one updates.
 
 A plugin runs inside the helper with the helper's permissions, so install only plugins you have read or trust.

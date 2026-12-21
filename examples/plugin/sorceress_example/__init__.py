@@ -3,7 +3,8 @@
 - The source `folder` looks for the track in a folder of music you already have, by the artist and title the site
   sends as hints, so a song you own is used instead of fetching it. When it finds nothing it raises NotFound, and
   the helper tries the next source in your config.
-- The step `fill-from-hints` fills in the title and artist the site will show when the source didn't know them.
+- The step `fill-from-hints` fills in the title and artist when the source didn't know them, for the steps after it: `copy`
+  names its file after the title. The site is still told only what the source said, so that it can check the find.
   (A step that writes tags into the file itself would do the same with a tagging library.)
 - The step `check-length` turns down a file whose length isn't near the one the site knows, so the helper tries the
   next find. It says what to do when there is none: `keep = true` uses the first such file after all, with a warning on
@@ -62,7 +63,8 @@ class FolderSource:
         target = os.path.join(workdir, f"audio.{ext}")
         shutil.copyfile(found, target)  # the helper deletes the job's folder afterwards; the original stays
         log.info("Found %s", found)
-        info = {"id": os.path.basename(found), "extractor": "folder", "title": title, "artist": artist}
+        # What the file is called, not the site's own words back: the site checks the find with it.
+        info = {"title": os.path.splitext(os.path.basename(found))[0]}
         return Fetched(path=target, ext=ext, info=info)
 
     def _find(self, title: str, artist: str, max_bytes: int) -> str | None:
