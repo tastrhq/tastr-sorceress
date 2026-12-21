@@ -113,6 +113,73 @@ def test_a_used_fallback_says_why_it_was_turned_down(tmp_path):
     assert out.warnings[0].detail == "it is by another artist"
 
 
+class Doubts(Source):
+    """Fetches each candidate, and turns down those in `bad` with the file as fallback."""
+
+    def __init__(self, *names, bad=(), change=None):
+        super().__init__(*names)
+        self.bad, self.change, self.fetched = bad, change, []
+
+    def fetch_candidate(self, candidate, job, workdir, log):
+        fetched = super().fetch_candidate(candidate, job, workdir, log)
+        self.fetched.append(candidate.title)
+        if candidate.title in self.bad:
+            raise TryNext(f"{candidate.title} is too long", fallback=(self.change or (lambda f: f))(fetched),
+                          code="duration_mismatch")
+        return fetched
+
+
+def doubts(source, *steps, **kw):
+    return Pipeline(sources=[("src", source)], steps=[(f"step{n}", Step(s)) for n, s in enumerate(steps, 1)], **kw)
+
+
+def test_a_source_may_give_a_fallback_too_and_the_first_is_used(tmp_path):
+    ran = []
+    source = Doubts("a", "b", "c", "d", bad="abcd")
+    out = doubts(source, lambda f: ran.append(f.info["title"]) or f).run(job(), str(tmp_path))
+    assert source.fetched == ["a", "b", "c"]  # the most for one job; "d" would have been the last on offer
+    assert out.info["title"] == "a" and out.info["steps"] == ["step1"] and ran == ["a"]  # the steps ran on it alone
+    assert out.info["webpage_url"] == link("a")
+    assert [(w.code, w.detail, w.origin) for w in out.warnings] == [
+        ("duration_mismatch", "a is too long", "src"), ("a_found", "about a_found", "src")]
+
+
+def test_a_better_candidate_beats_a_sources_fallback(tmp_path):
+    out = doubts(Doubts("a", "b", bad="a")).run(job(), str(tmp_path))
+    assert out.info["title"] == "b" and got(out) == [("b_found", "src")]
+
+
+def test_a_step_may_turn_a_sources_fallback_down(tmp_path):
+    def no(f):
+        raise TryNext("another artist")
+
+    with pytest.raises(FetchFailed) as e:
+        doubts(Doubts("a", bad="a"), no).run(job(), str(tmp_path))
+    assert e.value.reason == "unavailable" and "a is too long" in e.value.detail and "another artist" in e.value.detail
+
+
+def test_the_checks_hold_for_a_sources_fallback(tmp_path):
+    outside, work = tmp_path / "key", tmp_path / "work"
+    outside.write_bytes(b"sor_secret")
+    work.mkdir()
+    with pytest.raises(FetchFailed) as e:  # as if none was given
+        doubts(Doubts("a", bad="a", change=lambda f: Fetched(str(outside), "mp3", {}))).run(job(), str(work))
+    assert e.value.reason == "unavailable"
+
+    class Swaps(Doubts):
+        def fetch_candidate(self, candidate, job, workdir, log):
+            if candidate.title == "b":
+                kept = os.path.join(os.path.dirname(workdir), "candidate-1", "audio.mp3")
+                os.remove(kept)
+                os.symlink(outside, kept)
+            return super().fetch_candidate(candidate, job, workdir, log)
+
+    work2 = tmp_path / "work2"
+    work2.mkdir()
+    with pytest.raises(FetchFailed, match="outside the job's folder"):
+        doubts(Swaps("a", "b", bad="ab")).run(job(), str(work2))
+
+
 @pytest.mark.parametrize("code", ["Not A Code", None])
 def test_a_fallback_without_a_good_code_still_warns(tmp_path, code):
     def check(f):
