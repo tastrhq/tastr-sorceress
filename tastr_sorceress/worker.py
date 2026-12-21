@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -35,6 +36,7 @@ RESTART_STATUSES = (502, 503, 504)  # what the site answers while it restarts
 RESTART_WAIT = 5.0  # the wait when the site doesn't say how long
 MAX_RESTART_WAIT = 60.0  # the longest Retry-After honoured for a restart
 RESTART_QUIET_TRIES = 3  # in a row: the third is logged as a warning, so a long outage shows
+JSON_MAX = 64 * 1024  # the largest JSON body the site takes (docs/api.md)
 DEFAULT_LEASE_S = 900.0  # when the site doesn't say (docs/api.md)
 MAX_REPORT_WAIT = 600.0  # the longest Retry-After a done/failed report honours between tries
 
@@ -60,6 +62,19 @@ def clean_lease(raw: object) -> float:
     """How long the site leases the job for, in seconds."""
     ok = isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0
     return float(raw) if ok else DEFAULT_LEASE_S
+
+
+def fit_done(body: dict[str, Any]) -> dict[str, Any]:
+    """A `done` report as large as the site takes: when it is over JSON_MAX, the long texts in `info` are cut shorter (not
+    its link). Real ones are far below; only a plugin's info with thousands of characters outside ASCII gets there."""
+    cut = 1000
+    while len(json.dumps(body).encode()) > JSON_MAX and cut > 1:
+        cut //= 2
+        info = {k: v[:cut] if isinstance(v, str) and k != "webpage_url" else v for k, v in body["info"].items()}
+        body = {**body, "info": info}
+    if cut < 1000:
+        log.warning("The report was larger than the site takes; cut its texts to %d characters", cut)
+    return body
 
 
 class Worker:
@@ -281,12 +296,16 @@ class Worker:
             log.info("Job %s: got %s (%.1f MB, .%s) from %s%s", job_id, fetched.info.get("title") or "the audio",
                      fetched.size / 1e6, fetched.ext, fetched.info.get("source"),
                      f", then {', '.join(fetched.info['steps'])}" if fetched.info.get("steps") else "")
+            for w in fetched.warnings:
+                log.warning("Job %s: %s says: %s (%s)", job_id, w.origin, w.detail, w.code)
             sha = sha256_file(fetched.path)
             log.debug("Job %s: sha256 %s", job_id, sha)
             parts = upload_parts(self.client, job_id, fetched.path, fetched.size, limits["part_bytes"],
                                  attempts=self.part_attempts, sleep=self.sleep)
             body = {"parts": parts, "bytes": fetched.size, "sha256": sha, "ext": fetched.ext, "info": fetched.info}
-            resp = self._post(job_path(job_id, "done"), body)
+            if fetched.warnings:  # a site that doesn't know the field ignores it
+                body["warnings"] = [{"code": w.code, "detail": w.detail, "from": w.origin} for w in fetched.warnings]
+            resp = self._post(job_path(job_id, "done"), fit_done(body))
             if resp is None:
                 log.error("Job %s: could not report it done; the site will hand it out again", job_id)
             elif resp.status == 200:

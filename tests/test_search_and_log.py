@@ -542,6 +542,39 @@ def test_every_call_states_its_size_and_json_bodies_stay_small(site, settings, m
             assert len(r["raw"]) <= (LOG_MAX if r["path"].endswith("/log") else JSON_MAX), r["path"]
 
 
+@pytest.mark.parametrize("ch", ["\U0001f3b5", "x"])
+def test_the_fullest_done_call_fits_what_the_site_takes(site, settings, paired, make_worker, ch, caplog):
+    """Every text in `info` and every warning as long as it gets, in the characters that take the most room in JSON (12
+    bytes each) and in plain ones."""
+    from tastr_sorceress.fetch import INFO_FIELDS
+    from tastr_sorceress.pipeline import Pipeline
+    from tastr_sorceress.plugins import Fetched, JobWarning
+
+    class Full:
+        def fetch(self, job, workdir, log):
+            path = f"{workdir}/audio.mp3"
+            with open(path, "wb") as f:
+                f.write(b"x")
+            info = {**{name: ch * 2000 for name in INFO_FIELDS}, "duration": 200, "webpage_url": link}
+            return Fetched(path, "mp3", info, warnings=[JobWarning("c" * 40, f"{n:02d}" + ch * 400) for n in range(12)])
+
+    link = "https://www.youtube.com/watch?v=" + "a" * 968  # 1000 characters
+    site.add_job()
+    name = "s" * 64
+    make_worker(pipeline=Pipeline(sources=[(name, Full())])).step()
+    done = site.done["job1"]
+    size = next(len(r["raw"]) for r in site.requests if r["path"].endswith("/done"))
+    print("done body:", size, "bytes")
+    assert size <= JSON_MAX
+    assert len(done["warnings"]) == 10
+    assert all(len(w["detail"]) == 300 and len(w["code"]) == 40 and w["from"] == "s" * 40 for w in done["warnings"])
+    assert done["info"]["webpage_url"] == link
+    if ch == "x":  # nothing had to give
+        assert len(done["info"]["title"]) == 1000 and "larger than the site takes" not in caplog.text
+    else:
+        assert 0 < len(done["info"]["title"]) < 1000 and "larger than the site takes" in caplog.text
+
+
 def test_the_fullest_log_call_fits_what_the_site_takes(site, paired, at_info):
     """As many lines as one call carries, each as long as a line gets and written the longest way JSON has (12 bytes
     for a character outside the basic plane)."""

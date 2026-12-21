@@ -1,4 +1,4 @@
-# tastr-sorceress API contract, v1 (2026-11-25; job log and search jobs 2026-11-26; body sizes 2026-12-03; the app on the same machine 2026-12-07)
+# tastr-sorceress API contract, v1 (2026-11-25; job log and search jobs 2026-11-26; body sizes 2026-12-03; the app on the same machine 2026-12-07; warnings 2026-12-20)
 
 The HTTP contract between a Tastr site and this helper. The site implements the same contract, so change it only
 together with the site.
@@ -76,6 +76,13 @@ can remove one, which revokes its key at once. The site's admin decides who may 
   `info.source` (string) names the source that found the audio (`yt-dlp` unless the person set up another) and
   `info.steps` (list of strings) the steps that ran on the file afterwards, in order; both are optional, short
   names from the helper's own config, for display.
+  `warnings`, beside `info`, is optional and left out when there are none: what the person should know about an upload
+  that is finished all the same. A list of at most 10 `{"code": "artist_mismatch", "detail": "<sentence>", "from": "..."}`.
+  `code` matches `^[a-z0-9_]{1,40}$`; known are `degraded_tags`, `artist_mismatch`, `title_mismatch`
+  and `duration_mismatch`, and others are allowed (this helper also sends `fallback_used`, when a check turned the file
+  down but nothing better was found). `detail` is at most 300 characters. `from`, optional and at most 40, is the source
+  or step that said it. The site cuts what is too long or too many and drops what is malformed: warnings never make it
+  refuse a finished upload.
 - `POST /jobs/<id>/failed` `{"reason": "bot_check|unavailable|too_long|too_big|not_allowed|live|playlist|error",
   "detail": "<= 500 chars>"}` -> 200. The server aborts the multipart upload and shows the reason on the page.
 - `POST /jobs/<id>/log` `{"lines": [{"at": 1764195000.5, "level": "debug|info|warning|error", "step": "fetch",

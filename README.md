@@ -167,10 +167,17 @@ A step can check the file and turn it down, for example because its length or it
 helper then drops that file and tries the next find: the next search result, then the next source. The job's log says
 for each one what it was, its link and why it was dropped. It stops after `max_candidates` finds, or once half of the
 time the site gives a job is gone, so there is time left to upload. If nothing better turned up, the first file a step
-turned down but said may be used after all is taken; if there is none, the job fails and the site shows the reasons.
+turned down but said may be used after all is taken, and the site shows the reason as a warning; if there is none, the job
+fails and the site shows the reasons.
 
 Put steps that check before `copy` and `convert`, or files that are turned down later are copied and converted too.
 None of the built-in steps turns a file down; [`examples/plugin`](examples/plugin) has one that does.
+
+### Warnings
+
+A source or step can accept a file and still have a doubt about it: the artist in the file is another one, say, or some
+tags couldn't be written. It adds a warning, and the site shows it with the finished upload. The helper sends at most
+10 per job and also logs each one. The built-in sources and steps add none.
 
 ### What always holds
 
