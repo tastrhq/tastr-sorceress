@@ -1,9 +1,10 @@
 """The fetch pipeline: sources in turn, each with one or more candidates, then steps in order, then the checks that
 always hold.
 
-One candidate at a time: its file is fetched and goes through the steps. A step that raises `TryNext` drops it, and the
-next candidate gets its turn, then the next source. The first file all steps accept is the job's. When none is, the
-first `fallback` a step gave is used, going on with the steps after that one; without one the job fails, with the reasons.
+One candidate at a time: its file is fetched and goes through the steps. A step that raises `TryNext` drops it, and so
+does the source's own `fetch_candidate`; the next candidate gets its turn, then the next source. The first file all steps
+accept is the job's. When none is, the first `fallback` a source or step gave is used, going on with the steps it hasn't
+been through; without one the job fails, with the reasons.
 At most `max_candidates` are tried, and no new one once half of the job's lease is gone: nothing renews the lease before
 the upload starts, which needs the rest. (The first is always tried.)
 
@@ -23,7 +24,7 @@ candidate, and for a fallback:
 
 A dropped candidate's folder is deleted at once, unless it holds the fallback, so at most two candidates' files are on
 disk. The warnings of a candidate go with it: each source and step may add some to its file, and only the accepted file's
-reach the site, within the limits of docs/api.md. A fallback that is used says first why a step had turned it down.
+reach the site, within the limits of docs/api.md. A fallback that is used says first why it had been turned down.
 
 The worker deletes the job's folder afterwards, whatever the outcome.
 """
@@ -71,6 +72,7 @@ class _File:
     link: str  # what the steps see as job.url
     label: str  # how the log names it
     page: str | None = None  # the candidate's link; None for a source with only `fetch`
+    doubt: str = ""  # why its own source turned it down: a fallback from the start, no steps run yet
     ran: list[str] = field(default_factory=list)  # the steps so far; the next one is steps[len(ran)]
     warnings: list[JobWarning] = field(default_factory=list)  # so far, cleaned, each with who said it
 
@@ -87,7 +89,7 @@ class _File:
 
 
 class _Rejected(Exception):
-    """A step turned a file down. `fallback` is the file to go on with if nothing better turns up."""
+    """A step, or its own source, turned a file down. `fallback` is the file to go on with if nothing better turns up."""
 
     def __init__(self, reason: str, fallback: _File | None):
         super().__init__(reason)
@@ -153,6 +155,8 @@ class Pipeline:
                 if file is None:
                     break
                 try:
+                    if file.doubt:
+                        raise _Rejected(file.doubt, file)
                     self._run_steps(file, job, limits)
                     accepted = file
                     break
@@ -170,8 +174,9 @@ class Pipeline:
             return self._finish(accepted, job, limits)
         while held is not None:
             log.warning("Job %s: nothing better turned up; using %s after all", job.id, held.label)
-            # Checked when the step gave it, and again now: other plugins have run since.
-            held.fetched = check_file(held.fetched, held.folder, limits, f"the step {held.ran[-1]!r}")
+            # Checked when it was given, and again now: other plugins have run since.
+            who = f"the step {held.ran[-1]!r}" if held.ran else f"the source {held.source!r}"
+            held.fetched = check_file(held.fetched, held.folder, limits, who)
             try:
                 self._run_steps(held, job, limits)
                 return self._finish(held, job, limits)
@@ -194,7 +199,7 @@ class Pipeline:
                 fetched = self._call("step", name, step.run, given, job, plugin_log("step", name))
             except TryNext as e:
                 file.ran.append(name)
-                raise _Rejected(f"{name}: {e.reason}", self._fallback(e, given, file, limits, who)) from None
+                raise _Rejected(f"{name}: {e.reason}", self._fallback(e, name, given, file, limits, who)) from None
             file.add_warnings(name, given, fetched)  # `given` too: a step may add to it and return a new Fetched
             file.fetched = check_file(fetched, file.folder, limits, who)
             file.ran.append(name)
@@ -215,8 +220,9 @@ class Pipeline:
             log.info("Job %s: %d warnings; keeping the first %d", job.id, len(warnings), MAX_WARNINGS)
         return warnings[:MAX_WARNINGS]
 
-    def _fallback(self, verdict: TryNext, given: Fetched, file: _File, limits: dict[str, int], who: str) -> _File | None:
-        """The file a step would settle for, or None when it gave none that can be used."""
+    def _fallback(self, verdict: TryNext, name: str, given: Fetched | None, file: _File, limits: dict[str, int],
+                  who: str) -> _File | None:
+        """The file a source or step would settle for, or None when it gave none that can be used."""
         fallback = verdict.fallback
         if fallback is None:
             return None
@@ -229,7 +235,6 @@ class Pipeline:
             return None
         kept = replace(file, fetched=replace(checked, info=dict(checked.info)), ran=list(file.ran),
                        warnings=list(file.warnings))
-        name = file.ran[-1]
         kept.add_warnings(name, given, fallback)
         why = (clean_warning(JobWarning(verdict.code, verdict.reason), name)
                or clean_warning(JobWarning("fallback_used", verdict.reason or "a check turned this file down"), name))
@@ -347,14 +352,25 @@ class Pipeline:
         try:
             fetched = self._call("source", name, source.fetch_candidate, candidate, job, folder, plog)
         except (NotFound, TryNext) as e:
+            kept = None
+            if isinstance(e, TryNext):
+                blank = _File(Fetched("", "", {}), folder, name, candidate.url, label, page=candidate.url)
+                kept = self._fallback(e, name, None, blank, limits, f"the source {name!r}")
+            if kept is not None:
+                kept.doubt = f"{name}: {e}"
+                return self._with_page(kept, job)
             log.info("Job %s: dropped %s: %s", job.id, label, e)
             hunt.note(str(e))
             shutil.rmtree(folder, ignore_errors=True)
             return None
         given, fetched = fetched, check_file(fetched, folder, limits, f"the source {name!r}")
         file = _File(fetched, folder, name, candidate.url, label, page=candidate.url)
-        fetched.info = {**fetched.info, "webpage_url": self._page(file, fetched.info, job)}
         file.add_warnings(name, given)
+        return self._with_page(file, job)
+
+    def _with_page(self, file: _File, job: Job) -> _File:
+        """The steps see the page the site will be told."""
+        file.fetched.info = {**file.fetched.info, "webpage_url": self._page(file, file.fetched.info, job)}
         return file
 
     @staticmethod

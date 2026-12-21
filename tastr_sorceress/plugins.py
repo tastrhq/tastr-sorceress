@@ -34,7 +34,8 @@ way, whether or not it also has a `fetch`):
 - `fetch_candidate(candidate, job, workdir, log)` writes that candidate's audio into `workdir`, a new empty folder for
   each candidate, and returns a `Fetched`. The helper calls it only once the candidate's link has passed the allowlist.
   It raises `TryNext(reason)` (or `NotFound`) when this one can't be had but the next may, and `FetchFailed` to fail
-  the job. In a search job the helper sets `webpage_url` in `info` to the candidate's `url`; for a job with a link
+  the job. A source that checks its own download and doubts it may give that file as the `fallback` of `TryNext`, as a
+  step does (below); if it is used, all the steps still run on it. In a search job the helper sets `webpage_url` in `info` to the candidate's `url`; for a job with a link
   it does so when there is none.
 
 A step has a `run(fetched, job, log)` method that says what it thinks of the file:
@@ -115,7 +116,7 @@ class TryNext(Exception):
     """This candidate won't do, but another may: the helper drops it and takes the next candidate, then the next source.
 
     Raised by a step's `run`, or a source's `fetch_candidate`. `reason` is a sentence for the job's log and, when nothing
-    else turns up, for the person. `fallback` (steps only) is a `Fetched` in the same folder to use if nothing better is
+    else turns up, for the person. `fallback` is a `Fetched` in the same folder to use if nothing better is
     found; when it is used, `reason` becomes a `JobWarning` with this `code`."""
 
     def __init__(self, reason: str, fallback: Fetched | None = None, code: str = "fallback_used"):
