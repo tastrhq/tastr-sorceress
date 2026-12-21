@@ -41,23 +41,31 @@ A step has a `run(fetched, job, log)` method that says what it thinks of the fil
 
 - it returns a `Fetched` to accept it: the same one, or a new one for a new file, which must be written next to the old
   one (in the same folder);
-- it raises `TryNext(reason, fallback=None)` to reject this file: it isn't the right song, say. The helper drops it and
-  takes the next candidate, then the next source. `fallback` is a `Fetched` (often the one the step was given) to use if
-  nothing better turns up: the first one given in a job is kept, and once there are no more candidates it goes on with
-  the steps after the one that rejected it. Without one the job fails as `unavailable`, with the reasons. When the
-  sources have only one find to give, that is what happens at once;
+- it raises `TryNext(reason, fallback=None, code="fallback_used")` to reject this file: it isn't the
+  right song, say. The helper drops it and takes the next candidate, then the next source. `fallback` is a `Fetched`
+  (often the one the step was given) to use if nothing better turns up: the first one given in a job is kept, and once
+  there are no more candidates it goes on with the steps after the one that rejected it. The person then sees the reason
+  as a warning with that `code` ("artist_mismatch", say). Without a fallback the job fails as `unavailable`, with the
+  reasons. When the sources have only one find to give, that is what happens at once;
 - it raises `FetchFailed(reason, detail)` to fail the whole job.
 
 A step sees `job.url` as the link this file came from (for a source with only `fetch`, the link it was given). It runs
 once for each candidate, so a step that checks belongs before one that keeps or converts the file (`copy`, `convert`).
+
+A source or step that accepts a file but has a doubt about it appends a `JobWarning(code, detail)` to the `warnings`
+of the `Fetched` it returns, and the site shows it with the finished upload: `code` is a short name (`degraded_tags`,
+`artist_mismatch`, `title_mismatch` and `duration_mismatch` are known; others may be made up), `detail` a sentence for
+the person. The helper adds which source or step said it. It keeps the earlier ones when a step returns a new `Fetched`
+without them, and drops a candidate's together with the candidate. One that isn't well-formed is left out and logged:
+a warning never fails a job. The site gets at most 10 of them.
 
 At most `max_candidates` candidates are tried per job (3 unless the config says otherwise), over all sources, and no new
 one is started once half of the time the site gives the job is gone. The file a source with only `fetch` returns counts
 as one.
 
 Whatever a plugin does, the helper keeps its own rules (see `pipeline.py`): a link must pass the allowlist before
-anything is fetched from it, the final file must stay within the job's limits and be a type the site takes, the job's folder is
-deleted afterwards, and name lookups to private addresses are refused unless the config lists the host. Plugins
+anything is fetched from it, the final file must stay within the job's limits and be a type the site takes, the job's
+folder is deleted afterwards, and name lookups to private addresses are refused unless the config lists the host. Plugins
 never see the helper's key. They do run in the helper's process with its permissions, so install only plugins you
 trust.
 """
@@ -93,17 +101,28 @@ class NotFound(Exception):
     """A source didn't find this track. The next source in the list gets a try."""
 
 
+@dataclass(frozen=True)
+class JobWarning:
+    """Something the person should know about a file that is uploaded all the same. `code` is 1 to 40 of a-z, 0-9 and _,
+    `detail` a sentence (cut to 300 characters). `origin` is the source or step it came from: the helper fills it in."""
+
+    code: str
+    detail: str
+    origin: str = ""
+
+
 class TryNext(Exception):
     """This candidate won't do, but another may: the helper drops it and takes the next candidate, then the next source.
 
     Raised by a step's `run`, or a source's `fetch_candidate`. `reason` is a sentence for the job's log and, when nothing
     else turns up, for the person. `fallback` (steps only) is a `Fetched` in the same folder to use if nothing better is
-    found."""
+    found; when it is used, `reason` becomes a `JobWarning` with this `code`."""
 
-    def __init__(self, reason: str, fallback: Fetched | None = None):
+    def __init__(self, reason: str, fallback: Fetched | None = None, code: str = "fallback_used"):
         super().__init__(reason)
         self.reason = str(reason)[:500]
         self.fallback = fallback
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -143,12 +162,13 @@ class Fetched:
     """An audio file in the job's folder. `ext` is its type without the dot (`webm`, `m4a`, `flac`, ...). `info`
     holds what is known about the track, with the fields of `info` in docs/api.md (`id`, `extractor`, `title`,
     `duration`, `uploader`, `artist`, `webpage_url`, `upload_date`); unknown fields are dropped before upload.
-    `size` is filled in by the helper."""
+    `size` is filled in by the helper. `warnings` are doubts about the file that the person should see; append to it."""
 
     path: str
     ext: str
     info: dict[str, Any]
     size: int | None = None
+    warnings: list[JobWarning] = field(default_factory=list)
 
 
 @runtime_checkable

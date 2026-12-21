@@ -6,8 +6,9 @@
 - The step `fill-from-hints` fills in the title and artist the site will show when the source didn't know them.
   (A step that writes tags into the file itself would do the same with a tagging library.)
 - The step `check-length` turns down a file whose length isn't near the one the site knows, so the helper tries the
-  next find. It says what to do when there is none: `keep = true` uses the first such file after all, and without it
-  the job fails. Put it before steps that keep or convert the file.
+  next find. It says what to do when there is none: `keep = true` uses the first such file after all, with a warning on
+  the site, and without it the job fails. When the file's length isn't known it accepts the
+  file with a warning. Put it before steps that keep or convert the file.
 
 Config:
 
@@ -34,7 +35,7 @@ from typing import Any
 
 from tastr_sorceress.config import ConfigError
 from tastr_sorceress.pipeline import SITE_EXTS
-from tastr_sorceress.plugins import Fetched, Job, NotFound, TryNext
+from tastr_sorceress.plugins import Fetched, Job, JobWarning, NotFound, TryNext
 
 
 def _words(text: str) -> str:
@@ -104,9 +105,12 @@ class CheckLength:
 
     def run(self, fetched: Fetched, job: Job, log: logging.Logger) -> Fetched:
         wanted, length = job.hints.get("duration_s"), fetched.info.get("duration")
-        if not wanted or not length:
-            log.info("No length to compare")
+        if not wanted:
+            return fetched  # nothing to compare with
+        if not length:
+            fetched.warnings.append(JobWarning("length_unknown", "The file's length is not known, so it wasn't checked."))
             return fetched
         if abs(length - wanted) <= self.seconds:
             return fetched
-        raise TryNext(f"it is {length:.0f} s long, the track {wanted:.0f} s", fallback=fetched if self.keep else None)
+        raise TryNext(f"it is {length:.0f} s long, the track {wanted:.0f} s", fallback=fetched if self.keep else None,
+                      code="duration_mismatch")

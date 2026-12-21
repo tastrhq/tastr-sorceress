@@ -53,6 +53,8 @@ Always, for every source and step, built-in or not (`tastr_sorceress/pipeline.py
 - Candidates are tried one at a time, each in its own folder, with every check below; a dropped one's folder is deleted
   at once unless it holds the fallback. At most `max_candidates` (1 to 10) per job over all sources, and no new one once
   half of the job's lease is gone.
+- Warnings (`Fetched.warnings`) go to the site only with a finished upload, only the accepted file's, and within the
+  limits in docs/api.md. A malformed one is left out; a warning never fails a job.
 - Installed plugins keep working: a source with only `fetch(job, workdir, log)` always gets a link in `job.url`, and
   steps are `run(fetched, job, log)`; both return a `Fetched`. Add to the interface, don't change it.
 - What the helper logs during a job is sent to the site's job log (`joblog.py`): only the job thread's lines, never
