@@ -446,6 +446,13 @@ def test_a_new_source_sees_a_search_and_nothing_is_searched_for_it(tmp_path):
     assert calls == []
 
 
+def test_a_step_sees_the_candidates_link_in_a_job_with_a_link_too(tmp_path):
+    src, judge, last = Offers("a", "b"), Judge("a"), Judge()
+    pipe(src, steps=[judge, last]).run(job(), str(tmp_path))
+    assert [j.url for j in src.jobs] == [link("abc")]
+    assert [j.url for j in judge.jobs] == [link("a"), link("b")] and last.jobs[0].url == link("b")
+
+
 def test_old_sources_get_the_searchs_link_looked_up_once(tmp_path):
     search, calls = one_search("yt", "yt2")
     first, second, judge = OldSource(raises=NotFound()), OldSource(), Judge()
