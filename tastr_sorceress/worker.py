@@ -196,6 +196,8 @@ class Worker:
             self.sleep(resp.retry_after or 60.0)
             return None
         delay = self.backoff.next_delay()
+        if resp.status in RESTART_STATUSES and resp.retry_after:  # a restart that goes on: still not before it asks
+            delay = max(delay, min(resp.retry_after, MAX_RESTART_WAIT))
         log.warning("Asking for a job failed (%s); trying again in %.0f s", resp.describe(), delay)
         self.sleep(delay)
         return None

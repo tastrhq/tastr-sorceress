@@ -397,6 +397,18 @@ def test_a_restart_that_goes_on_shows_as_a_warning(site, settings, make_worker, 
     assert len(warnings) == 1 and "Asking for a job failed" in warnings[0].getMessage()
 
 
+def test_a_restart_that_goes_on_still_waits_as_long_as_the_site_asks(site, settings, make_worker, rec):
+    KeyStore(settings.data_dir).save("sor_good")
+    site.valid_keys.add("sor_good")
+    w = make_worker()
+    w.step()
+    site.override["GET /jobs/next"] = (503, {"error": "restarting"}, 60)
+    rec.sleeps.clear()
+    for _ in range(4):
+        w.step()
+    assert [s for s in rec.sleeps if s > 0] == [60.0] * 4
+
+
 def test_other_5xx_stay_warnings_and_a_dropped_connection_is_quiet_only_after_an_answer(
         site, settings, make_worker, rec, caplog, monkeypatch):
     import logging
