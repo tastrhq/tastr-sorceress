@@ -244,8 +244,13 @@ def impersonate_for(url: str) -> str | None:
     return None
 
 
-def ydl_options(workdir: str, cache_dir: str | None, max_bytes: int, hook, impersonate: str | None = None) -> dict[str, Any]:
+FORMATS = {None: "bestaudio/best", "m4a": "bestaudio[ext=m4a]/bestaudio/best"}  # [yt-dlp] prefer -> yt-dlp format
+
+
+def ydl_options(workdir: str, cache_dir: str | None, max_bytes: int, hook, impersonate: str | None = None,
+                prefer: str | None = None) -> dict[str, Any]:
     options = _base_options(workdir, cache_dir, max_bytes, hook)
+    options["format"] = FORMATS[prefer]
     if impersonate:
         from yt_dlp.networking.impersonate import ImpersonateTarget
 
@@ -338,6 +343,7 @@ def fetch(
     server_hosts: Iterable[str] | None = None,
     cache_dir: str | None = None,
     ydl_class=None,
+    prefer: str | None = None,
 ) -> Fetched:
     """Fetch the audio of one link into `workdir`. Raises FetchFailed with a reason."""
     if not url_allowed(url, server_hosts):
@@ -366,7 +372,7 @@ def fetch(
                 log.info("Downloaded %d%% (%.1f of %.1f MB%s)", quarter * 25, got / 1e6, total / 1e6,
                          f", {speed / 1e6:.1f} MB/s" if isinstance(speed, (int, float)) and speed else "")
 
-    options = ydl_options(workdir, cache_dir, max_bytes, hook, impersonate_for(url))
+    options = ydl_options(workdir, cache_dir, max_bytes, hook, impersonate_for(url), prefer)
     with public_addresses_only(), ydl_class(options) as ydl:
         try:
             info = ydl.extract_info(url, download=False)

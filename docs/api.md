@@ -45,7 +45,8 @@ can remove one, which revokes its key at once. The site's admin decides who may 
 - `GET /jobs/next?wait=25` -> long-poll up to `wait` s (max 25). 204 no job, or 200:
   A 204 may carry `Retry-After` (seconds): the site's quiet mode, when the key's owner hasn't used the site for a
   while (hosted only, for helpers whose heartbeat says 0.5.0 or later). The helper waits that long, at most 15
-  minutes, before asking again; a 204 without it after less than a second waits 5 s.
+  minutes, before asking again; a 204 without it after less than a second waits 5 s. While the site restarts it may
+  answer 503 with `Retry-After`; the helper waits that long and asks again.
   ```
   {"job_id": "...", "url": "https://www.youtube.com/watch?v=...", "search": false, "purpose": "moment|track|capture",
    "lease_s": 900, "limits": {"max_seconds": 10800, "max_bytes": 1073741824, "part_bytes": 33554432},
