@@ -175,6 +175,16 @@ def test_impersonate_option_reaches_yt_dlp(tmp_path):
     assert "impersonate" not in ydl_options(str(tmp_path), None, 1 << 30, lambda d: None)
 
 
+def test_prefer_m4a_changes_only_the_format(tmp_path):
+    plain = ydl_options(str(tmp_path), None, 1 << 30, lambda d: None)
+    m4a = ydl_options(str(tmp_path), None, 1 << 30, lambda d: None, prefer="m4a")
+    assert plain["format"] == "bestaudio/best"
+    assert m4a["format"] == "bestaudio[ext=m4a]/bestaudio/best"
+    same = [k for k in plain if k not in ("format", "logger", "progress_hooks")]
+    assert all(plain[k] == m4a[k] for k in same) and plain.keys() == m4a.keys()
+    assert m4a["postprocessors"] == [] and m4a["allowed_extractors"] == plain["allowed_extractors"]
+
+
 def test_backoff_grows_and_caps():
     b = Backoff(base=5, cap=300)
     delays = [b.next_delay() for _ in range(10)]

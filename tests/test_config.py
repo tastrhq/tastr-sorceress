@@ -102,6 +102,9 @@ def test_bad_toml_names_the_file(tmp_path):
         ({"steps": ["convert"], "convert": {"format": "flac", "bitrate": "320k"}}, "lossless"),
         ({"steps": ["convert"], "convert": {"format": "mp3", "bitrate": "loud"}}, "192k"),
         ({"convert": {"format": "mp3"}}, "not in steps"),
+        ({"yt-dlp": {"prefer": "opus"}}, "prefer must be one of m4a"),
+        ({"yt-dlp": {"prefer": "m4a", "x": 1}}, "unknown setting 'x' in \\[yt-dlp\\]"),
+        ({"sources": ["s"], "yt-dlp": {"prefer": "m4a"}}, "not in sources"),
         ({"network": {"local_hosts": "lidarr.lan"}}, "must be a list"),
         ({"network": {"local_hosts": ["*.lan"]}}, "not a host name"),
         ({"network": {"hosts": []}}, "unknown setting 'hosts' in \\[network\\]"),
@@ -166,3 +169,10 @@ def test_readme_example_config_is_valid():
     block = re.search(r"```toml\n(.*?)```", readme, re.S).group(1)
     config = parse_fetcher_config(tomllib.loads(block))
     assert config.steps == ("convert", "copy") and config.sources == ("yt-dlp",)
+
+
+def test_yt_dlp_prefer_is_off_by_default_and_read_from_its_table():
+    assert FetcherConfig().options_for("yt-dlp") == {}
+    assert parse_fetcher_config({}).options_for("yt-dlp") == {}
+    config = parse_fetcher_config({"yt-dlp": {"prefer": "m4a"}})
+    assert config.options_for("yt-dlp") == {"prefer": "m4a"}
