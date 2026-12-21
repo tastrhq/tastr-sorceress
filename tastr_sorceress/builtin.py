@@ -2,37 +2,98 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import os
 import re
 import shutil
 import subprocess
 import unicodedata
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
-from .config import ConfigError
+from . import archive
+from .config import DEFAULT_CANDIDATES, PREFER_CHOICES, ConfigError
 from .fetch import fetch
-from .plugins import Fetched, FetchFailed, Job
+from .plugins import Candidate, Fetched, FetchFailed, Job, NotFound, TryNext
+from .search import SongSearch
 
 # --- yt-dlp ------------------------------------------------------------------
 
+# Why one search result can't be fetched although the next may well be. Not bot_check: the next would hit it too.
+NEXT_RESULT = ("unavailable", "live", "too_long", "too_big")
+
 
 class YtDlpSource:
-    """Today's fetch, unchanged: the allowlist, the allowed extractors only, the size and length limits and the
-    private-address guard all live in `fetch.fetch`."""
+    """Fetches with yt-dlp: the job's link, or for a search job the results of the helper's YouTube search in turn. The
+    allowlist, the allowed extractors only, the size and length limits and the private-address guard all live in
+    `fetch.fetch`."""
 
     name = "yt-dlp"
 
     def __init__(self, options: dict[str, Any] | None = None, *, fetcher: Callable[..., Fetched] = fetch,
-                 cache_dir: str | None = None):
+                 cache_dir: str | None = None, search: SongSearch | None = None,
+                 max_candidates: int = DEFAULT_CANDIDATES, archive_finder: Callable[..., Iterator[Candidate]] = archive.find_items):
+        options = dict(options or {})
+        self.prefer = options.pop("prefer", None)
+        self.archive = options.pop("archive", True)
         if options:
-            raise ConfigError("yt-dlp takes no options")
+            raise ConfigError("yt-dlp takes only the options prefer and archive")
+        if not isinstance(self.archive, bool):
+            raise ConfigError("[yt-dlp] archive must be true or false")
+        self.max_candidates = max_candidates
+        self.archive_finder = archive_finder
+        if self.prefer is not None and self.prefer not in PREFER_CHOICES:
+            raise ConfigError(f"[yt-dlp] prefer must be one of {', '.join(PREFER_CHOICES)}, not {self.prefer!r}")
         self.fetcher = fetcher
         self.cache_dir = cache_dir
+        self.search = search or SongSearch(cache_dir)
+
+    def candidates(self, job: Job, log: logging.Logger) -> Iterator[Candidate]:
+        """The job's link, or for a search job YouTube's results and then, when the site's list for the job names it
+        and `[yt-dlp] archive` isn't false, the Internet Archive's. With the Archive in play YouTube gives at most
+        `max_candidates - 1`, so a few YouTube results that fail can't use every try before it gets a turn."""
+        if not job.search:
+            yield Candidate(url=job.url)
+            return
+        use_archive = self.archive and archive.allowed_for(job)
+        found = 0
+        nothing: FetchFailed | None = None
+        results = self.search.results(job)
+        if use_archive:
+            results = itertools.islice(results, max(1, self.max_candidates - 1))  # stops without asking for one more
+        try:
+            for candidate in results:
+                found += 1
+                yield candidate
+        except FetchFailed as e:
+            if e.reason != "unavailable":  # a bot check and the like stop the job: the Archive would hit it too
+                raise
+            nothing = e  # nothing fits on YouTube: the Archive may still have the song
+        if use_archive:
+            hosts = list(job.allow_hosts) if job.allow_hosts is not None else None
+            for candidate in self.archive_finder(job.hints, dict(job.limits), server_hosts=hosts,
+                                                 cache_dir=self.cache_dir):
+                found += 1
+                yield candidate
+        if nothing is not None and not found:
+            raise NotFound(nothing.detail) from None
+
+    def fetch_candidate(self, candidate: Candidate, job: Job, workdir: str, log: logging.Logger) -> Fetched:
+        try:
+            return self._fetch(candidate.url, job, workdir)
+        except FetchFailed as e:
+            if job.search and e.reason in NEXT_RESULT:
+                raise TryNext(f"{e.reason}: {e.detail}") from None
+            raise
 
     def fetch(self, job: Job, workdir: str, log: logging.Logger) -> Fetched:
+        """The job's link alone, for a plugin that hands over to this source."""
+        return self._fetch(job.url, job, workdir)
+
+    def _fetch(self, url: str, job: Job, workdir: str) -> Fetched:
         hosts = list(job.allow_hosts) if job.allow_hosts is not None else None
-        return self.fetcher(job.url, job.limits, workdir, server_hosts=hosts, cache_dir=self.cache_dir)
+        extra = {"prefer": self.prefer} if self.prefer else {}
+        return self.fetcher(url, job.limits, workdir, server_hosts=hosts, cache_dir=self.cache_dir, **extra)
 
 
 # --- copy --------------------------------------------------------------------

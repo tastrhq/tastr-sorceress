@@ -91,7 +91,12 @@ BUILTIN_SOURCES = ("yt-dlp",)
 BUILTIN_STEPS = ("copy", "convert")
 CONVERT_FORMATS = ("flac", "mp3", "opus", "m4a")
 
-TOP_KEYS = ("log_level", "sources", "steps", "copy", "convert", "network", "plugins")
+PREFER_CHOICES = ("m4a",)  # what [yt-dlp] prefer may name; leave it out for yt-dlp's own choice (often Opus)
+
+DEFAULT_CANDIDATES = 3  # finds tried per job, over all sources
+MAX_CANDIDATES = 10  # the most max_candidates may ask for
+
+TOP_KEYS = ("log_level", "sources", "steps", "max_candidates", "copy", "convert", "yt-dlp", "network", "plugins")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 BITRATE_RE = re.compile(r"[1-9][0-9]{1,3}k")
 LOCAL_HOST_RE = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
@@ -108,6 +113,9 @@ class FetcherConfig:
     copy_folder: str | None = None
     convert_format: str | None = None
     convert_bitrate: str | None = None
+    ytdlp_prefer: str | None = None
+    ytdlp_archive: bool = True  # [yt-dlp] archive: false turns off the Internet Archive fallback in search jobs
+    max_candidates: int = DEFAULT_CANDIDATES
     # (host, port) pairs a plugin may reach although they resolve to private addresses; port None means any.
     local_hosts: frozenset[tuple[str, str | None]] = frozenset()
     plugins: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -118,6 +126,11 @@ class FetcherConfig:
             return {"folder": self.copy_folder}
         if name == "convert":
             return {"format": self.convert_format, "bitrate": self.convert_bitrate}
+        if name == "yt-dlp":
+            options: dict[str, Any] = {"prefer": self.ytdlp_prefer} if self.ytdlp_prefer else {}
+            if not self.ytdlp_archive:
+                options["archive"] = False
+            return options
         return dict(self.plugins.get(name, {}))
 
 
@@ -168,8 +181,12 @@ def parse_fetcher_config(raw: dict[str, Any]) -> FetcherConfig:
     if not sources:
         raise ConfigError("sources must name at least one source, for example [\"yt-dlp\"]")
     steps = _names(raw.get("steps", []), "steps")
+    max_candidates = raw.get("max_candidates", DEFAULT_CANDIDATES)
+    if type(max_candidates) is not int or not 1 <= max_candidates <= MAX_CANDIDATES:
+        raise ConfigError(f"max_candidates must be a whole number from 1 to {MAX_CANDIDATES}, not {max_candidates!r}")
     copy = _table(raw, "copy", ("folder",))
     convert = _table(raw, "convert", ("format", "bitrate"))
+    ytdlp = _table(raw, "yt-dlp", ("prefer", "archive"))
     network = _table(raw, "network", ("local_hosts",))
     plugins = _plugin_tables(raw.get("plugins", {}), sources, steps)
 
@@ -195,6 +212,20 @@ def parse_fetcher_config(raw: dict[str, Any]) -> FetcherConfig:
     elif convert:
         raise ConfigError("[convert] is set but \"convert\" is not in steps")
 
+    ytdlp_prefer = None
+    ytdlp_archive = True
+    if ytdlp:
+        if "yt-dlp" not in sources:
+            raise ConfigError("[yt-dlp] is set but \"yt-dlp\" is not in sources")
+        if "prefer" in ytdlp:
+            ytdlp_prefer = ytdlp["prefer"]
+            if ytdlp_prefer not in PREFER_CHOICES:
+                raise ConfigError(f"[yt-dlp] prefer must be one of {', '.join(PREFER_CHOICES)}, not {ytdlp_prefer!r}")
+        if "archive" in ytdlp:
+            ytdlp_archive = ytdlp["archive"]
+            if not isinstance(ytdlp_archive, bool):
+                raise ConfigError("[yt-dlp] archive must be true or false")
+
     return FetcherConfig(
         log_level=log_level,
         sources=sources,
@@ -202,6 +233,9 @@ def parse_fetcher_config(raw: dict[str, Any]) -> FetcherConfig:
         copy_folder=copy_folder,
         convert_format=convert_format,
         convert_bitrate=convert_bitrate,
+        ytdlp_prefer=ytdlp_prefer,
+        ytdlp_archive=ytdlp_archive,
+        max_candidates=max_candidates,
         local_hosts=_local_hosts(network.get("local_hosts", [])),
         plugins=plugins,
     )

@@ -1,4 +1,4 @@
-# tastr-sorceress API contract, v1 (2026-11-25; job log and search jobs 2026-11-26; body sizes 2026-12-03; the app on the same machine 2026-12-07)
+# tastr-sorceress API contract, v1 (2026-11-25; job log and search jobs 2026-11-26; body sizes 2026-12-03; the app on the same machine 2026-12-07; warnings 2026-12-20)
 
 The HTTP contract between a Tastr site and this helper. The site implements the same contract, so change it only
 together with the site.
@@ -45,7 +45,8 @@ can remove one, which revokes its key at once. The site's admin decides who may 
 - `GET /jobs/next?wait=25` -> long-poll up to `wait` s (max 25). 204 no job, or 200:
   A 204 may carry `Retry-After` (seconds): the site's quiet mode, when the key's owner hasn't used the site for a
   while (hosted only, for helpers whose heartbeat says 0.5.0 or later). The helper waits that long, at most 15
-  minutes, before asking again; a 204 without it after less than a second waits 5 s.
+  minutes, before asking again; a 204 without it after less than a second waits 5 s. While the site restarts it may
+  answer 503 with `Retry-After`; the helper waits that long and asks again.
   ```
   {"job_id": "...", "url": "https://www.youtube.com/watch?v=...", "search": false, "purpose": "moment|track|capture",
    "lease_s": 900, "limits": {"max_seconds": 10800, "max_bytes": 1073741824, "part_bytes": 33554432},
@@ -62,19 +63,32 @@ can remove one, which revokes its key at once. The site's admin decides who may 
   Taking a job leases it to this helper for `lease_s`; an expired lease returns the job to the queue (max 3 attempts, then failed).
   Only the key owner's jobs are ever returned.
 - Server allowlist = helper allowlist (both enforce; https only; host equals or ends with "." + entry):
-  `youtube.com, youtu.be, music.youtube.com, soundcloud.com, bandcamp.com, mixcloud.com`.
+  `youtube.com, youtu.be, music.youtube.com, soundcloud.com, bandcamp.com, mixcloud.com, archive.org`.
+  The site gives a helper `archive.org` in `allow_hosts` only when its heartbeat says 0.8.0 or later; a helper
+  never offers a host its job's `allow_hosts` lacks. From 0.8.0, a search job may end with an item from the Internet
+  Archive when YouTube has nothing usable left, so its `info.webpage_url` can be an `https://archive.org/details/...` link.
 - `PUT /jobs/<id>/parts/<n>` (n = 1, 2, ...; body = raw bytes, `Content-Type: application/octet-stream`,
   `Content-Length` required, <= part_bytes; every part but the last >= 5 MiB, the storage's multipart minimum) ->
   200 `{"n": 1, "bytes": 33554432}`. 409 `not_your_job` / `lease_lost`; 413 `too_big` (part or running total > max_bytes; a total found over it once parts sent at the same time are recorded fails the job); 400 `bad_part` for a part number past what max_bytes can need.
   Re-sending part n replaces it. Each accepted part renews the lease for another `lease_s`. The server streams the body into a multipart upload; it never buffers a whole part.
 - `POST /jobs/<id>/done` `{"parts": 3, "bytes": 81234567, "sha256": "<hex>", "ext": "webm|m4a|mp4|opus|ogg|mp3|aac|flac|wav",
   "info": {"id", "extractor", "title", "duration", "uploader", "artist", "webpage_url", "upload_date",
-  "source", "steps"}}` ->
+  "source", "steps", "license"}}` ->
   200 `{"deposit_id": "..."}`. 422 `size_mismatch` when bytes != sum of parts. The server completes the multipart
   upload and continues as for an uploaded file. sha256 is stored, not re-checked.
+  `info.license` is optional and left out when the source states none: a licence link (https) or a short name, at
+  most 300 characters, as the source (yt-dlp's extractor or the Internet Archive's item) gives it and never guessed.
+  It is what the uploader declared, not something the helper or the site has checked. An old site ignores it.
   `info.source` (string) names the source that found the audio (`yt-dlp` unless the person set up another) and
   `info.steps` (list of strings) the steps that ran on the file afterwards, in order; both are optional, short
   names from the helper's own config, for display.
+  `warnings`, beside `info`, is optional and left out when there are none: what the person should know about an upload
+  that is finished all the same. A list of at most 10 `{"code": "artist_mismatch", "detail": "<sentence>", "from": "..."}`.
+  `code` matches `^[a-z0-9_]{1,40}$`; known are `degraded_tags`, `artist_mismatch`, `title_mismatch`
+  and `duration_mismatch`, and others are allowed (this helper also sends `fallback_used`, when a check turned the file
+  down but nothing better was found). `detail` is at most 300 characters. `from`, optional and at most 40, is the source
+  or step that said it. The site cuts what is too long or too many and drops what is malformed: warnings never make it
+  refuse a finished upload.
 - `POST /jobs/<id>/failed` `{"reason": "bot_check|unavailable|too_long|too_big|not_allowed|live|playlist|error",
   "detail": "<= 500 chars>"}` -> 200. The server aborts the multipart upload and shows the reason on the page.
 - `POST /jobs/<id>/log` `{"lines": [{"at": 1764195000.5, "level": "debug|info|warning|error", "step": "fetch",

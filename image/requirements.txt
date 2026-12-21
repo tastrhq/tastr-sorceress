@@ -1,7 +1,7 @@
 # Pinned tools for the container image. Dependabot proposes updates once a release is a week old.
 # yt-dlp itself is picked by the image workflow, which waits a few days before taking a new release.
 # image/lock.sh locks these together with yt-dlp and everything it needs, with hashes.
-pip==26.3
+pip==26.3.1
 deno==2.9.9
 # Only to build the helper's own wheel inside the image (pip's build isolation would fetch it
 # unchecked); the Dockerfile removes it again.
