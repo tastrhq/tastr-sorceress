@@ -38,16 +38,23 @@ By default, with no config file:
 - It fetches with the built-in `yt-dlp` source only, limited to the extractors for allowlisted sites (never the
   generic extractor), with no postprocessors and no ffmpeg. A search job (no link) runs yt-dlp's YouTube Music
   song search (music.youtube.com/search) and then its YouTube video search, with YouTube's extractors only, and looks up
-  the page of at most two song results (their own links, through the same guard) to check their length and artist, and the link it picks then goes through the allowlist like any other. yt-dlp plugins stay off (`YTDLP_NO_PLUGINS`), whatever
+  the page of at most two song results (their own links, through the same guard) to check their length and artist. Each
+  link it picks goes through the allowlist like any other before it is fetched; one that is unavailable, live, too long or too big gives way to the next result (at most `max_candidates` per job, 3 by
+  default), but a bot check stops the job. yt-dlp plugins stay off (`YTDLP_NO_PLUGINS`), whatever
   the config says.
 - Nothing is kept but the key.
 - The default image has no ffmpeg; a person who wants the `convert` step builds their own image (`examples/`).
 
 Always, for every source and step, built-in or not (`tastr_sorceress/pipeline.py`, `worker.py`):
 
-- The allowlist check comes first and is enforced locally as well as on the site (for a search job, on the link the
-  search picked, before anything is downloaded). A source that searches instead of fetching the link gets the same
-  job, after the same check.
+- The allowlist check comes first and is enforced locally as well as on the site: on the job's link before any source
+  runs, and in the pipeline on every candidate a source offers and on the link the search found for a source with only
+  `fetch`, before anything is downloaded from it.
+- Candidates are tried one at a time, each in its own folder, with every check below; a dropped one's folder is deleted
+  at once unless it holds the fallback. At most `max_candidates` (1 to 10) per job over all sources, and no new one once
+  half of the job's lease is gone.
+- Installed plugins keep working: a source with only `fetch(job, workdir, log)` always gets a link in `job.url`, and
+  steps are `run(fetched, job, log)`; both return a `Fetched`. Add to the interface, don't change it.
 - What the helper logs during a job is sent to the site's job log (`joblog.py`): only the job thread's lines, never
   the key, best effort, and never in the way of the job.
 - Every plugin call runs under the private-address guard; only hosts the person lists in `[network] local_hosts` are

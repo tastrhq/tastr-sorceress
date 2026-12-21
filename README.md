@@ -96,6 +96,10 @@ sources = ["yt-dlp"]
 # "copy". The default is none.
 steps = ["convert", "copy"]
 
+# How many finds to try for one job, over all sources, when a step turns one down as the wrong song or a
+# search result can't be fetched. 1 to 10; the default is 3.
+max_candidates = 3
+
 # The copy step keeps a copy of every file in this folder, named after the track's title. It never
 # writes outside the folder and never overwrites a file (a second copy gets " (2)" added).
 [copy]
@@ -124,7 +128,9 @@ local_hosts = ["lidarr.lan", "192.168.1.20:8686"]
 # url = "http://lidarr.lan:8686"
 ```
 
-A step that fails, or a source that fails in a way other than "not found", fails the job, and the site shows why.
+A step that fails, or a source that fails in a way other than "not found", fails the job, and the site shows why. A
+step can also turn a file down as the wrong song: then the helper tries the next find
+([below](#when-a-find-is-the-wrong-song)).
 
 ### Following a job
 
@@ -152,14 +158,28 @@ artist in its title, channel, uploader or artist field, when an artist was given
 uses the video pick. Last it scores the song and that video out of 100 (title 50, artist 30, length 20, a little less
 for a lyric video) and takes the song unless the video scores at least 12 points more. The link it picks passes the allowlist like any other.
 
+If that result can't be fetched (it is gone, live, too long or too big), the helper goes on to the next one by the same
+rules. When YouTube asks it to prove it isn't a bot it stops, since the next result would meet the same question.
+
+### When a find is the wrong song
+
+A step can check the file and turn it down, for example because its length or its sound doesn't match the track. The
+helper then drops that file and tries the next find: the next search result, then the next source. The job's log says
+for each one what it was, its link and why it was dropped. It stops after `max_candidates` finds, or once half of the
+time the site gives a job is gone, so there is time left to upload. If nothing better turned up, the first file a step
+turned down but said may be used after all is taken; if there is none, the job fails and the site shows the reasons.
+
+Put steps that check before `copy` and `convert`, or files that are turned down later are copied and converted too.
+None of the built-in steps turns a file down; [`examples/plugin`](examples/plugin) has one that does.
+
 ### What always holds
 
 Whatever sources and steps you use, the helper keeps these rules, so a custom setup can't hurt your account or
 your network by mistake:
 
-- The link must pass the allowlist before any source runs; for a search job, that is the link the YouTube search
-  picked. A source that searches for the song instead gets the same job, with the title, artist, your extra words
-  and length the site knows as hints.
+- A link must pass the allowlist before anything is fetched from it: the job's own link before any source runs, and
+  every link a source or the YouTube search comes up with. A source that searches for the song itself gets the title,
+  artist, your extra words and length the site knows as hints.
 - Before upload the file is checked again: it must be within the site's size and length limits, and a type the
   site takes (webm, m4a, mp4, opus, ogg, mp3, aac, flac or wav).
 - Temporary files are deleted after every job. Only the copy step's folder keeps anything.
@@ -170,10 +190,12 @@ your network by mistake:
 
 Other sources and steps come as Python packages that register themselves under the entry point groups
 `tastr_sorceress.sources` and `tastr_sorceress.steps`; the helper loads only the ones your config names. The
-interface is described in [`tastr_sorceress/plugins.py`](tastr_sorceress/plugins.py). [`examples/plugin`](examples/plugin)
-is a small working one: a source that finds the track in a folder of music you already have, and a step that fills
-in the title and artist, with a `Dockerfile` that builds your own image from the official one with the plugin and
-ffmpeg added. Rebuild your image whenever the official one updates.
+interface is described in [`tastr_sorceress/plugins.py`](tastr_sorceress/plugins.py): a source either finds one file
+(`fetch`) or offers several candidates in turn (`candidates` and `fetch_candidate`), and a step accepts a file, turns it
+down for the next one (`TryNext`) or fails the job. [`examples/plugin`](examples/plugin)
+is a small working one: a source that finds the track in a folder of music you already have, a step that fills
+in the title and artist, and a step that turns down a file of the wrong length, with a `Dockerfile` that builds
+your own image from the official one with the plugin and ffmpeg added. Rebuild your image whenever the official one updates.
 
 A plugin runs inside the helper with the helper's permissions, so install only plugins you have read or trust.
 The checks above keep mistakes away from the site and your network; they don't make a hostile plugin safe.

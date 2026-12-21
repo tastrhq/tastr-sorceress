@@ -8,23 +8,28 @@ import re
 import shutil
 import subprocess
 import unicodedata
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from .config import PREFER_CHOICES, ConfigError
 from .fetch import fetch
-from .plugins import Fetched, FetchFailed, Job
+from .plugins import Candidate, Fetched, FetchFailed, Job, NotFound, TryNext
+from .search import SongSearch
 
 # --- yt-dlp ------------------------------------------------------------------
 
+# Why one search result can't be fetched although the next may well be. Not bot_check: the next would hit it too.
+NEXT_RESULT = ("unavailable", "live", "too_long", "too_big")
+
 
 class YtDlpSource:
-    """Today's fetch, unchanged: the allowlist, the allowed extractors only, the size and length limits and the
-    private-address guard all live in `fetch.fetch`."""
+    """Fetches with yt-dlp: the job's link, or for a search job the results of the helper's YouTube search in turn. The
+    allowlist, the allowed extractors only, the size and length limits and the private-address guard all live in
+    `fetch.fetch`."""
 
     name = "yt-dlp"
 
     def __init__(self, options: dict[str, Any] | None = None, *, fetcher: Callable[..., Fetched] = fetch,
-                 cache_dir: str | None = None):
+                 cache_dir: str | None = None, search: SongSearch | None = None):
         options = dict(options or {})
         self.prefer = options.pop("prefer", None)
         if options:
@@ -33,11 +38,35 @@ class YtDlpSource:
             raise ConfigError(f"[yt-dlp] prefer must be one of {', '.join(PREFER_CHOICES)}, not {self.prefer!r}")
         self.fetcher = fetcher
         self.cache_dir = cache_dir
+        self.search = search or SongSearch(cache_dir)
+
+    def candidates(self, job: Job, log: logging.Logger) -> Iterator[Candidate]:
+        if not job.search:
+            yield Candidate(url=job.url)
+            return
+        try:
+            yield from self.search.results(job)
+        except FetchFailed as e:
+            if e.reason == "unavailable":  # nothing fits: another source may still have the song
+                raise NotFound(e.detail) from None
+            raise
+
+    def fetch_candidate(self, candidate: Candidate, job: Job, workdir: str, log: logging.Logger) -> Fetched:
+        try:
+            return self._fetch(candidate.url, job, workdir)
+        except FetchFailed as e:
+            if job.search and e.reason in NEXT_RESULT:
+                raise TryNext(f"{e.reason}: {e.detail}") from None
+            raise
 
     def fetch(self, job: Job, workdir: str, log: logging.Logger) -> Fetched:
+        """The job's link alone, for a plugin that hands over to this source."""
+        return self._fetch(job.url, job, workdir)
+
+    def _fetch(self, url: str, job: Job, workdir: str) -> Fetched:
         hosts = list(job.allow_hosts) if job.allow_hosts is not None else None
         extra = {"prefer": self.prefer} if self.prefer else {}
-        return self.fetcher(job.url, job.limits, workdir, server_hosts=hosts, cache_dir=self.cache_dir, **extra)
+        return self.fetcher(url, job.limits, workdir, server_hosts=hosts, cache_dir=self.cache_dir, **extra)
 
 
 # --- copy --------------------------------------------------------------------

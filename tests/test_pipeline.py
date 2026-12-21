@@ -236,7 +236,7 @@ def test_a_step_must_return_fetched(tmp_path):
 
 
 def test_job_never_carries_the_key():
-    assert set(Job.__dataclass_fields__) == {"id", "url", "limits", "hints", "allow_hosts"}
+    assert set(Job.__dataclass_fields__) == {"id", "url", "limits", "hints", "allow_hosts", "search"}
 
 
 # --- the worker --------------------------------------------------------------
