@@ -114,8 +114,12 @@ format = "flac"
 # Which audio yt-dlp picks. Left out, it takes the best there is, which on YouTube is often Opus (a .webm
 # file) that CDJs and rekordbox can't play. prefer = "m4a" asks for the best m4a (AAC) stream and falls
 # back to the best audio if a track has none. Nothing is converted and ffmpeg isn't needed.
+#
+# A search job asks the Internet Archive (only an item that is one track) after YouTube, when YouTube has
+# nothing left to try and your site's list names archive.org. archive = false turns that off.
 # [yt-dlp]
 # prefer = "m4a"
+# archive = false
 
 # Hosts on your own network that a plugin may reach, such as a Lidarr or slskd server or a NAS.
 # Everything else that resolves to a private or local address stays off limits, and yt-dlp never gets
@@ -157,6 +161,17 @@ runs the same rules again. A song whose length is unknown, when the track's leng
 artist in its title, channel, uploader or artist field, when an artist was given, is not used. If the lookup fails it
 uses the video pick. Last it scores the song and that video out of 100 (title 50, artist 30, length 20, a little less
 for a lyric video) and takes the song unless the video scores at least 12 points more. The link it picks passes the allowlist like any other.
+
+When YouTube has no result left to try, and the site's list for the job names archive.org (an older site's doesn't),
+the helper asks the Internet Archive's public search (no key) for items whose title has the song's words, and sends it
+only those words. It keeps the items that are one track (an item with several files is skipped), that aren't another
+version, and whose own page, looked up like a song's (at most two), has a length near the track's and names the artist.
+So that a few YouTube results that fail can't use every try, YouTube gives at most `max_candidates - 1` results while
+this is on. The Archive is fetched with yt-dlp's own Archive extractor alone. If its search fails, the job goes on as if
+it had no such results. `[yt-dlp] archive = false` turns it off. The licence an item or a CC-licensed YouTube video
+declares is passed to the site as `info.license` (the helper states what the source says and never decides one). The
+Archive's [terms of use](https://archive.org/about/terms.php) limit use of its collection to noninfringing or fair use
+and say a declared licence governs its item: what you fetch from it is yours to use as that licence and your law allow.
 
 If that result can't be fetched (it is gone, live, too long or too big), the helper goes on to the next one by the same
 rules. When YouTube asks it to prove it isn't a bot it stops, since the next result would meet the same question.
@@ -271,10 +286,11 @@ This is the only place the helper uses plain `http://`, and only because nothing
   anything else on the site, and the site only stores a hash of the key. Removing the helper on the site revokes the
   key at once.
 - **An allowlist.** It only fetches `https://` links on youtube.com, youtu.be, music.youtube.com, soundcloud.com,
-  bandcamp.com and mixcloud.com (and their subdomains). It checks every link itself before doing anything, even
+  bandcamp.com, mixcloud.com and archive.org (and their subdomains). It checks every link itself before doing anything, even
   though the site checks too, and yt-dlp is limited to the extractors for those sites, so it can't be pointed at any
   other web page. A search job runs yt-dlp's YouTube Music song search and YouTube video search (YouTube's extractors only) and fetches the result it
-  picks after the same check.
+  picks after the same check; when YouTube has nothing left it may also ask the Internet Archive's public search with the
+  song's title words, and fetch an item with yt-dlp's Archive extractor only.
 - **Limits.** No playlists, no live streams, nothing longer than the site's limit (3 hours by default) or bigger than
   its size limit (1 GB by default). One link at a time.
 - **No open ports.** It only makes outgoing HTTPS connections, to your Tastr site and to the music sites.

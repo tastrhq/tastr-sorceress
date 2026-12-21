@@ -63,16 +63,22 @@ can remove one, which revokes its key at once. The site's admin decides who may 
   Taking a job leases it to this helper for `lease_s`; an expired lease returns the job to the queue (max 3 attempts, then failed).
   Only the key owner's jobs are ever returned.
 - Server allowlist = helper allowlist (both enforce; https only; host equals or ends with "." + entry):
-  `youtube.com, youtu.be, music.youtube.com, soundcloud.com, bandcamp.com, mixcloud.com`.
+  `youtube.com, youtu.be, music.youtube.com, soundcloud.com, bandcamp.com, mixcloud.com, archive.org`.
+  The site gives a helper `archive.org` in `allow_hosts` only when its heartbeat says 0.8.0 or later; a helper
+  never offers a host its job's `allow_hosts` lacks. From 0.8.0, a search job may end with an item from the Internet
+  Archive when YouTube has nothing usable left, so its `info.webpage_url` can be an `https://archive.org/details/...` link.
 - `PUT /jobs/<id>/parts/<n>` (n = 1, 2, ...; body = raw bytes, `Content-Type: application/octet-stream`,
   `Content-Length` required, <= part_bytes; every part but the last >= 5 MiB, the storage's multipart minimum) ->
   200 `{"n": 1, "bytes": 33554432}`. 409 `not_your_job` / `lease_lost`; 413 `too_big` (part or running total > max_bytes; a total found over it once parts sent at the same time are recorded fails the job); 400 `bad_part` for a part number past what max_bytes can need.
   Re-sending part n replaces it. Each accepted part renews the lease for another `lease_s`. The server streams the body into a multipart upload; it never buffers a whole part.
 - `POST /jobs/<id>/done` `{"parts": 3, "bytes": 81234567, "sha256": "<hex>", "ext": "webm|m4a|mp4|opus|ogg|mp3|aac|flac|wav",
   "info": {"id", "extractor", "title", "duration", "uploader", "artist", "webpage_url", "upload_date",
-  "source", "steps"}}` ->
+  "source", "steps", "license"}}` ->
   200 `{"deposit_id": "..."}`. 422 `size_mismatch` when bytes != sum of parts. The server completes the multipart
   upload and continues as for an uploaded file. sha256 is stored, not re-checked.
+  `info.license` is optional and left out when the source states none: a licence link (https) or a short name, at
+  most 300 characters, as the source (yt-dlp's extractor or the Internet Archive's item) gives it and never guessed.
+  It is what the uploader declared, not something the helper or the site has checked. An old site ignores it.
   `info.source` (string) names the source that found the audio (`yt-dlp` unless the person set up another) and
   `info.steps` (list of strings) the steps that ran on the file afterwards, in order; both are optional, short
   names from the helper's own config, for display.
