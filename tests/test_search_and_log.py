@@ -8,7 +8,7 @@ import pytest
 from tastr_sorceress.fetch import fetch
 from tastr_sorceress.keystore import KeyStore
 from tastr_sorceress.plugins import FetchFailed, clean_hints
-from tastr_sorceress.search import find_song, other_version, pick, query_for
+from tastr_sorceress.search import VIDEO_LEAD, choose, find_song, other_version, pick, query_for, score
 
 LIMITS = {"max_seconds": 10800, "max_bytes": 1 << 30, "part_bytes": 5 << 20}
 
@@ -124,6 +124,142 @@ def test_find_song_searches_youtube_only():
     assert seen["params"]["allowed_extractors"] == [r"youtube(:.+)?"]
     with pytest.raises(FetchFailed):
         find_song({"artist": "Lumen"}, LIMITS, ydl_class=YDL)  # no title, no search
+
+
+# ---- YouTube Music songs before videos ----
+
+def song(vid, title):
+    """What yt-dlp's flat YouTube Music result really holds: an id, a title and a link, no length or channel."""
+    return {"id": vid, "title": title, "url": f"https://music.youtube.com/watch?v={vid}", "ie_key": "Youtube", "_type": "url"}
+
+
+HINTS = {"title": "Lumen Park", "artist": "Lumen", "duration_s": 245}
+
+
+class Ydl:
+    """A fake YoutubeDL that answers the song search and the video search from canned results."""
+
+    songs: object = []
+    videos: object = []
+    seen: list = []
+
+    def __init__(self, params):
+        self.params = params
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def extract_info(self, url, download=False):
+        self.seen.append(url)
+        answer = self.songs if url.startswith("https://music.youtube.com/") else self.videos
+        if isinstance(answer, Exception):
+            raise answer
+        return {"entries": list(answer)}
+
+
+def ydl(songs=(), videos=()):
+    return type("Ydl2", (Ydl,), {"songs": songs, "videos": videos, "seen": []})
+
+
+def test_a_song_is_taken_over_an_equal_video():
+    cls = ydl([song("s1", "Lumen Park")], [entry("v1", "Lumen - Lumen Park (Official Video)", 246)])
+    assert find_song(HINTS, LIMITS, ydl_class=cls) == "https://music.youtube.com/watch?v=s1"
+    assert cls.seen == ["https://music.youtube.com/search?q=Lumen+Lumen+Park#songs", "ytsearch8:Lumen Lumen Park"]
+
+
+def test_a_video_is_taken_only_when_it_scores_clearly_higher():
+    video = entry("v1", "Lumen Park", 246)
+    weak = song("s1", "Park")  # half of the title's words: 25 of 50 points, scaled to 50
+    assert score(video, HINTS) - score(weak, HINTS) >= VIDEO_LEAD
+    assert find_song(HINTS, LIMITS, ydl_class=ydl([weak], [video])) == "https://www.youtube.com/watch?v=v1"
+    close = song("s2", "Lumen Park Pt")  # one extra word costs 2 points: not enough for a video to win
+    assert 0 < score(video, HINTS) - score(close, HINTS) < VIDEO_LEAD
+    assert find_song(HINTS, LIMITS, ydl_class=ydl([close], [video])) == "https://music.youtube.com/watch?v=s2"
+
+
+def test_what_a_flat_song_does_not_tell_is_left_out_of_its_score():
+    assert score(song("s1", "Lumen Park"), HINTS) == 100  # no channel, no length: the title alone, scaled to 100
+    other = {"title": "Lumen Park", "artist": "Zed", "duration_s": 245}
+    assert score(entry("v1", "Lumen Park", 245, channel="Somebody"), other) == 70  # title 50, artist 0, length 20
+    assert score(song("s1", "Lumen Park"), other) == 100  # the same song, with nothing told about artist or length
+    assert score(entry("v1", "Lumen Park", 257), HINTS) == pytest.approx(90.2, abs=0.1)  # 12 s off of a 12.25 s slack
+    assert score(entry("v1", "Lumen Park", 245), {"title": "Lumen Park"}) == 100  # no artist or length asked for
+    assert score(entry("v1", "Lumen Park (Lyric Video)", 245), {"title": "Lumen Park"}) == 100 * (50 - 4 - 5) / 50
+
+
+def test_songs_go_through_the_same_rules_as_videos():
+    songs = [song("a", "Lumen Park (Karaoke Version)"), song("b", "Lumen Park (Live)"),
+             {"id": "c", "title": "Lumen Park", "url": "https://evil.example/watch?v=c"},
+             {"id": "d", "title": "Lumen Park", "duration": 400, "url": "https://music.youtube.com/watch?v=d"}]
+    videos = [entry("v1", "Lumen Park", 246)]
+    assert find_song(HINTS, LIMITS, ydl_class=ydl(songs, videos)) == "https://www.youtube.com/watch?v=v1"
+    # the site's own list for the job narrows the songs too: music.youtube.com is not under www.youtube.com
+    assert find_song(HINTS, LIMITS, server_hosts=["www.youtube.com"],
+                     ydl_class=ydl([song("e", "Lumen Park")], videos)) == "https://www.youtube.com/watch?v=v1"
+
+
+def test_the_skips_and_the_scores_are_logged(caplog):
+    caplog.set_level(logging.INFO)
+    cls = ydl([song("a", "Lumen Park (Karaoke Version)"), song("b", "Lumen Park")], [entry("v1", "Lumen Park", 246)])
+    find_song(HINTS, LIMITS, ydl_class=cls)
+    text = caplog.text
+    assert "Song result 1: Lumen Park (Karaoke Version)" in text and "skipped, another version (karaoke)" in text
+    assert "Result 1: Lumen Park (4:06)" in text
+    assert "Picked the song https://music.youtube.com/watch?v=b" in text and "scoring 100 against the video's" in text
+
+
+def test_a_song_with_a_length_far_from_the_tracks_is_skipped():
+    songs = [{**song("long", "Lumen Park"), "duration": 412}]
+    assert find_song(HINTS, LIMITS, ydl_class=ydl(songs, [entry("v1", "Lumen Park", 246)])) \
+        == "https://www.youtube.com/watch?v=v1"
+    with pytest.raises(FetchFailed):  # and with no video either, the job fails rather than saving the wrong version
+        find_song(HINTS, LIMITS, ydl_class=ydl(songs, []))
+
+
+@pytest.mark.parametrize("failure", [FetchFailed("error", "x"), RuntimeError("extractor broke"), ValueError("no")])
+def test_youtube_music_failing_falls_back_to_the_video_search(failure):
+    link = find_song(HINTS, LIMITS, ydl_class=ydl(failure, [entry("v1", "Lumen Park", 246)]))
+    assert link == "https://www.youtube.com/watch?v=v1"
+
+
+def test_youtube_music_with_nothing_leaves_the_video_search_as_it_was():
+    assert find_song(HINTS, LIMITS, ydl_class=ydl([], [entry("v1", "Lumen Park", 246)])) \
+        == "https://www.youtube.com/watch?v=v1"
+    with pytest.raises(FetchFailed) as e:  # the same failure the video search alone gave
+        find_song(HINTS, LIMITS, ydl_class=ydl([], [entry("ext", "Lumen Park (Extended Mix)", 412)]))
+    assert e.value.reason == "unavailable" and "Extended Mix" in e.value.detail
+
+
+def test_a_failing_video_search_still_lets_a_song_through_but_not_alone():
+    from yt_dlp.utils import DownloadError
+
+    assert find_song(HINTS, LIMITS, ydl_class=ydl([song("s1", "Lumen Park")], DownloadError("boom"))) \
+        == "https://music.youtube.com/watch?v=s1"
+    with pytest.raises(FetchFailed) as e:
+        find_song(HINTS, LIMITS, ydl_class=ydl([], DownloadError("ERROR: Video unavailable")))
+    assert e.value.reason == "unavailable"
+
+
+def test_choose_prefers_the_first_of_equal_songs():
+    songs = [song("s1", "Lumen Park"), song("s2", "Lumen Park")]
+    assert choose(songs, [], HINTS, LIMITS, None).endswith("v=s1")
+
+
+def test_the_real_extractor_for_the_song_search_is_allowed_and_matches():
+    """No network: the extractor yt-dlp picks for the YouTube Music search link is one of YouTube's."""
+    import re
+
+    import yt_dlp
+
+    from tastr_sorceress.search import MUSIC_SEARCH, SEARCH_EXTRACTORS
+
+    url = MUSIC_SEARCH.format("a+b")
+    with yt_dlp.YoutubeDL({"allowed_extractors": list(SEARCH_EXTRACTORS), "quiet": True}) as y:
+        names = [ie.IE_NAME for ie in y._ies.values() if ie.suitable(url)]
+    assert names == ["youtube:music:search_url"] and re.fullmatch(SEARCH_EXTRACTORS[0], names[0])
 
 
 # ---- search jobs in the worker ----
