@@ -208,8 +208,8 @@ def test_what_a_sidecar_is_told(fake, folder, tmp_path):
         "v": 1, "call": "step", "name": "fake", "options": {"format": "flac"}, "timeout_s": 40,
         "job": {"search": False, "url": "https://www.youtube.com/watch?v=abc",
                 "hints": {"title": "A song", "artist": "Band", "duration_s": 201},
-                "limits": {"max_seconds": 600, "max_bytes": 1000}},
-        "file": {"path": "in.m4a", "ext": "m4a",
+                "limits": {"max_seconds": 600, "max_bytes": 1000}, "allow_hosts": None},
+        "file": {"path": "in.m4a", "ext": "m4a", "warnings": [],
                  "info": {"id": "abc", "extractor": "youtube", "title": "T", "duration": 200}}}
 
 

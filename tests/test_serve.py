@@ -25,13 +25,18 @@ HOSTS = ("youtube.com",)
 # A plugin whose options say what to do. It is installed for the served program and for this one, so that the same plugin can
 # be run both ways.
 PLUGIN = '''
-import os, signal, socket, subprocess, time
+import dataclasses, json, os, signal, socket, subprocess, time
 from tastr_sorceress.config import ConfigError
 from tastr_sorceress.plugins import Candidate, Fetched, FetchFailed, JobWarning, NotFound, TryNext
 
 def note(options, text):
     with open(options["notes"], "a") as f:
         f.write(text + "\\n")
+
+def look(options, job, given):
+    """Note everything a plugin can see of a call."""
+    told = {"job": vars(job), "given": dataclasses.asdict(given)}
+    note(options, "saw " + json.dumps(told, default=list))
 
 def sleeper(options):
     """A program that would run on for a minute, stopped by a `finally` as a good plugin does."""
@@ -82,6 +87,8 @@ class Finder:
     def fetch_candidate(self, candidate, job, workdir, log):
         assert os.listdir(workdir) == []
         log.info("fetching %s", candidate.title)
+        if self.mode == "looks":
+            look(self.options, job, candidate)
         if self.mode == "slow":
             sleeper(self.options)
         if self.mode == "deaf":
@@ -128,6 +135,13 @@ class Tagger:
             os.remove(fetched.path)
             return f.name
         if self.mode in (None, "same"):
+            return fetched
+        if self.mode == "looks":
+            look(self.options, job, fetched)
+            return fetched
+        if self.mode == "no doubts":
+            if any(w.code == "weak_match" and w.origin == "finder" for w in fetched.warnings):
+                raise TryNext("somebody doubts it")
             return fetched
         if self.mode == "in place":
             stat = os.stat(fetched.path)
@@ -267,7 +281,7 @@ def outcome(pipeline, workdir, **kw):
         return f.read(), got.ext, got.size, got.info, got.warnings
 
 
-MODES = [(None, "same"), (None, "in place"), (None, "type"), (None, "type, in the fallback"), (None, "names"),
+MODES = [(None, "same"), (None, "in place"), (None, "type"), (None, "type, in the fallback"), (None, "no doubts"), (None, "names"),
          (None, "warns only"), (None, "next"),
          (None, "next with fallback"), (None, "next with a bad fallback"), (None, "fails"), (None, "odd reason"),
          (None, "not found"), (None, "breaks"), (None, "returns nothing"), (None, "outside"), ("none", None), ("gone", None),
@@ -293,6 +307,32 @@ def test_a_plugin_does_the_same_in_a_sidecar_as_inside_the_helper(serve, folder,
     assert wrong == []
     assert seen == {"a file", "unavailable", "error", "too_long", "too_big", "bot_check"}  # the cases say something
     assert os.listdir(folder) == ["plugin.sock"]
+
+
+@pytest.mark.parametrize("link", [None, "https://www.youtube.com/watch?v=abc"])
+def test_a_plugin_sees_the_same_in_a_sidecar_as_inside_the_helper(serve, folder, site_packages, notes, tmp_path, monkeypatch, link):
+    """Whatever it bases a decision on. The differences are the ones docs/sidecars.md names, and no others."""
+    raw = config(notes, "looks", "looks")
+    with monkeypatch.context() as here:
+        here.syspath_prepend(site_packages)
+        inside = build(raw)
+    serve()
+    seen = []
+    for where, p in (("in", inside), ("out", build({**raw, **sidecar(folder)}))):
+        notes.write_text("")
+        outcome(p, tmp_path / where, url=link, search=link is None)
+        seen.append([json.loads(line[4:]) for line in notes.read_text().splitlines() if line.startswith("saw ")])
+    (fetch, step), (its_fetch, its_step) = seen
+    for told, its in ((fetch, its_fetch), (step, its_step)):
+        assert (told["job"].pop("id"), its["job"].pop("id")) == ("job-17", "sidecar")
+        assert told["job"]["limits"].pop("part_bytes") and "part_bytes" not in its["job"]["limits"]
+    assert os.path.basename(step["given"].pop("path")) != os.path.basename(its_step["given"].pop("path")) == "in.m4a"
+    assert step["given"]["info"].pop("made_up") == 1
+    unknown = {k for k, v in its_step["given"]["info"].items() if v is None}
+    assert {"uploader", "upload_date"} <= unknown  # a plugin may look them up without asking whether they are there
+    step["given"]["info"] = {**dict.fromkeys(unknown), **step["given"]["info"]}
+    assert step["given"]["size"] and step["given"]["warnings"] and step["job"]["allow_hosts"]  # there is something to compare
+    assert (its_fetch, its_step) == (fetch, step)
 
 
 def test_a_whole_job(serve, folder, notes, site, settings, make_worker, caplog):
@@ -401,7 +441,7 @@ def test_a_call_that_takes_too_long_is_stopped_with_its_programs(serve, folder, 
         build(config(notes, tagger="slow", **sidecar(folder, timeout_s=1))).run(job(), str(tmp_path))
     wait_for(lambda: "cleaned up" in notes.read_text())
     assert not running(program_in(notes))
-    assert "The helper gave up on step tagger" in serve.log()
+    wait_for(lambda: "The helper gave up on step tagger" in serve.log())  # written once the plugin has cleaned up
 
 
 def test_a_plugin_that_does_not_listen_is_killed(serve, folder, notes, tmp_path):

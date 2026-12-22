@@ -26,7 +26,7 @@ import signal
 import socket
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from . import __version__
 from .config import BUILTIN_SOURCES, BUILTIN_STEPS, MAX_SOCKET_PATH, NAME_RE, SIDECAR_SOCKET, ConfigError, parse_local_host
@@ -325,14 +325,15 @@ class _Call:
         if not is_bare_name(told["path"]):
             raise FetchFailed("error", "the call names no file")
         path = os.path.join(folder, told["path"])
-        given = Fetched(path, told.get("ext") or "", dict(told.get("info") or {}))
+        known = [JobWarning(w["code"], w["detail"], w.get("from") or "") for w in told.get("warnings") or ()]
+        given = Fetched(path, told.get("ext") or "", pick_info(told.get("info") or {}), os.path.getsize(path), list(known))
         before, ext, stamp = _known(given.info), given.ext, _stamp(path)
 
         def answer(fetched: Any) -> dict[str, Any]:
             who = f"the step {name!r}"
             same = isinstance(fetched, Fetched) and (fetched.path, fetched.ext, _stamp(path)) == (path, ext, stamp)
             file = {} if same else self._file(fetched, folder, job, who)
-            self._warn(given, fetched)  # a step may add to the file it was given and return a new one
+            self._warn(given, fetched, known=known)  # a step may add to the file it was given and return a new one
             after = _known(fetched.info)
             changes = {k: after.get(k) for k in {**before, **after} if after.get(k) != before.get(k)}
             return {**file, **({"info": changes} if changes else {})}
@@ -366,8 +367,9 @@ class _Call:
                 log.warning("The fallback can't be used: %s", e.detail)
         return said
 
-    def _warn(self, *files: Fetched) -> None:
-        said: list[Any] = []
+    def _warn(self, *files: Fetched, known: Iterable[JobWarning] = ()) -> None:
+        """Send the warnings on `files`, without the `known` ones, which the helper told this side."""
+        said: list[Any] = list(known)
         for fetched in files:
             for warning in fetched.warnings if isinstance(fetched.warnings, (list, tuple)) else ():
                 if warning in said:

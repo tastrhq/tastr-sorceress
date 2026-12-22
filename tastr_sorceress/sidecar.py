@@ -47,6 +47,7 @@ DESCRIBE_S = 5.0  # how long `describe` may take, and connecting
 UPLOAD_S = 120.0  # what a job's lease keeps for the start of the upload, which renews it
 RETRY_S = 0.5
 MAX_WARNINGS = 50  # read from one call; the pipeline sends fewer
+MAX_TOLD_WARNINGS = 10  # what a step is told of those from before it, as many as the site takes
 MAX_SOURCE_DATA = 16 * 1024  # bytes of a candidate's `source_data` as JSON: it goes back in a line of at most 64 KiB
 
 EXT_RE = re.compile(r"[a-z0-9]{1,10}")
@@ -263,7 +264,9 @@ class SidecarStep:
                 folder.put(fetched.path, name)
             except OSError as e:
                 raise FetchFailed("error", f"{self.name}: the file can't be copied to {self.sidecar} ({e.strerror or e})") from None
-            about = {"job": _job(job), "folder": folder.name, "file": {"path": name, "ext": fetched.ext, "info": info}}
+            doubts = [{"code": w.code, "detail": w.detail, "from": w.origin} for w in fetched.warnings[:MAX_TOLD_WARNINGS]]
+            about = {"job": _job(job), "folder": folder.name,
+                     "file": {"path": name, "ext": fetched.ext, "info": info, "warnings": doubts}}
             try:
                 answer, warnings = self.sidecar.call("step", self.name, about, log)
             except _NoAnswer as e:
@@ -302,7 +305,7 @@ class SidecarSource:
         # What goes wrong after a find matters only once the finds before it are used up, so they come first.
         problem: Exception | None = None
         try:
-            answer, _ = self.sidecar.call("candidates", self.name, {"job": _job(job, hosts=True), "max_candidates": self.most},
+            answer, _ = self.sidecar.call("candidates", self.name, {"job": _job(job), "max_candidates": self.most},
                                           log, add)
             if answer.get("verdict") == "next":
                 problem = NotFound(one_line(answer.get("reason"), 500))
@@ -320,7 +323,7 @@ class SidecarSource:
         with self.sidecar.folder.call() as folder:
             try:
                 answer, warnings = self.sidecar.call(
-                    "fetch", self.name, {"job": _job(job, hosts=True), "folder": folder.name, "candidate": told}, log)
+                    "fetch", self.name, {"job": _job(job), "folder": folder.name, "candidate": told}, log)
             except _NoAnswer as e:
                 raise TryNext(str(e)) from None
 
@@ -382,14 +385,11 @@ def _list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
-def _job(job: Job, *, hosts: bool = False) -> dict[str, Any]:
-    """What a sidecar is told about a job, field by field: never its id. A source also gets the site's allowlist, so that it
-    doesn't offer what would be refused."""
-    told = {"search": job.search, "url": job.url, "hints": dict(job.hints),
-            "limits": {k: job.limits[k] for k in ("max_seconds", "max_bytes")}}
-    if hosts:
-        told["allow_hosts"] = None if job.allow_hosts is None else list(job.allow_hosts)
-    return told
+def _job(job: Job) -> dict[str, Any]:
+    """What a sidecar is told about a job, field by field: never its id."""
+    return {"search": job.search, "url": job.url, "hints": dict(job.hints),
+            "limits": {k: job.limits[k] for k in ("max_seconds", "max_bytes")},
+            "allow_hosts": None if job.allow_hosts is None else list(job.allow_hosts)}
 
 
 def _changed(info: dict[str, Any], changes: Any) -> dict[str, Any]:

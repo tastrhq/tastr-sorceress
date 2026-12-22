@@ -90,6 +90,7 @@ What is different from a plugin inside the helper:
 - `candidates()` is asked for all the finds the helper may try at once (`max_candidates`), not one at a time.
 - A candidate's `source_data` must be plain JSON of at most 16 KiB. It comes back as JSON gives it: a tuple as a list.
 - `job.id` is always `sidecar`, and `job.limits` has no `part_bytes`.
+- A step's file is called `in.` and its type, and its `info` has only the fields in [api.md](api.md), `None` when unknown.
 - Each call runs in a process of its own, so nothing a plugin remembers in memory is there for the next call.
 - When the helper gives up on a call, the plugin gets an exception wherever it is. Stop the programs you started in a
   `finally`; what is still running 10 seconds later is killed, but not a program in a session or process group of its own.
@@ -191,14 +192,18 @@ One candidate, once its link has passed the allowlist.
 ```
 > {"v": 1, "call": "step", "name": "ffmpeg-convert", "options": {"format": "flac"}, "timeout_s": 300,
    "job": {"search": true, "url": "https://www.youtube.com/watch?v=abc", "hints": {"title": "Song", "artist": "Artist",
-           "words": "extended mix", "duration_s": 213}, "limits": {"max_seconds": 10800, "max_bytes": 1073741824}},
-   "folder": "call-5f0c9a1be2d34787", "file": {"path": "in.m4a", "ext": "m4a", "info": {"title": "Song", "duration": 213.4}}}
+           "words": "extended mix", "duration_s": 213}, "limits": {"max_seconds": 10800, "max_bytes": 1073741824},
+           "allow_hosts": ["youtube.com"]},
+   "folder": "call-5f0c9a1be2d34787", "file": {"path": "in.m4a", "ext": "m4a", "info": {"title": "Song", "duration": 213.4},
+           "warnings": [{"code": "weak_match", "detail": "Only the length fits.", "from": "my-source"}]}}
 ```
 
 (One line; broken up here.) `folder` is in the shared folder and holds `file.path`, a copy that is the sidecar's to change.
 Write new files there too. The helper deletes the folder after the call.
 
 - `file.info` is what is known about the file, with the fields of `info` in [api.md](api.md); any can be missing.
+- `file.warnings` are the doubts of the source and the steps before this one, at most 10. The helper has them already: send only
+  new ones, as `warning` events. Helpers before 0.12.0 don't send this field, nor `job.allow_hosts`.
 - `job.url` is the link the file came from, and `job.search` whether the helper searched for it. `job.hints` is the song the
   site asked for; any of its fields can be missing.
 - `timeout_s`: after that the helper closes the connection and the job fails.
