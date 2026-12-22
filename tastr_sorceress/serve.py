@@ -326,11 +326,11 @@ class _Call:
             raise FetchFailed("error", "the call names no file")
         path = os.path.join(folder, told["path"])
         given = Fetched(path, told.get("ext") or "", dict(told.get("info") or {}))
-        before, stamp = _known(given.info), _stamp(path)
+        before, ext, stamp = _known(given.info), given.ext, _stamp(path)
 
         def answer(fetched: Any) -> dict[str, Any]:
             who = f"the step {name!r}"
-            same = isinstance(fetched, Fetched) and fetched.path == path and _stamp(path) == stamp
+            same = isinstance(fetched, Fetched) and (fetched.path, fetched.ext, _stamp(path)) == (path, ext, stamp)
             file = {} if same else self._file(fetched, folder, job, who)
             self._warn(given, fetched)  # a step may add to the file it was given and return a new one
             after = _known(fetched.info)

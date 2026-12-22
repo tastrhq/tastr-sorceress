@@ -135,6 +135,11 @@ class Tagger:
                 f.write(b"AUDIO")
             os.utime(fetched.path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
             return fetched
+        if self.mode == "type":
+            fetched.ext = "flac"
+            return fetched
+        if self.mode == "type, in the fallback":
+            raise TryNext("Another artist: X", Fetched(fetched.path, "flac", info), "artist_mismatch")
         if self.mode == "names":
             fetched.warnings.append(JobWarning("degraded_tags", "From the file name."))
             info.update(title="Real name", artist="Real band", duration=None)
@@ -262,7 +267,8 @@ def outcome(pipeline, workdir, **kw):
         return f.read(), got.ext, got.size, got.info, got.warnings
 
 
-MODES = [(None, "same"), (None, "in place"), (None, "names"), (None, "warns only"), (None, "next"),
+MODES = [(None, "same"), (None, "in place"), (None, "type"), (None, "type, in the fallback"), (None, "names"),
+         (None, "warns only"), (None, "next"),
          (None, "next with fallback"), (None, "next with a bad fallback"), (None, "fails"), (None, "odd reason"),
          (None, "not found"), (None, "breaks"), (None, "returns nothing"), (None, "outside"), ("none", None), ("gone", None),
          ("doubt", None), ("doubt", "names"), ("too big", None), ("nothing written", None), ("not a candidate", None),
