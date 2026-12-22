@@ -109,7 +109,7 @@ LOCAL_HOST_RE = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*
 
 @dataclass(frozen=True)
 class SidecarConfig:
-    """A program beside the helper that offers steps (sidecar.py)."""
+    """A program beside the helper that offers sources and steps (sidecar.py)."""
 
     name: str
     folder: str  # shared with it; its socket is SIDECAR_SOCKET in there

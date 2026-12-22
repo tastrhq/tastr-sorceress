@@ -4,13 +4,15 @@ The convention (docs/sidecars.md), for a sidecar and for any tool a plugin runs:
 an object with `event`:
 
     {"event": "progress", "phase": "convert", "message": "converting", "percent": 40}
+    {"event": "log", "level": "info", "message": "Tagged by fingerprint."}
     {"event": "warning", "code": "degraded_tags", "detail": "No service recognized the song."}
     {"event": "result", "path": "out.flac", "ext": "flac"}
     {"event": "error", "reason": "unavailable", "detail": "The video is private."}
 
-`progress` may come any number of times: `ProgressLog` thins them for the job's log. `warning` is a doubt about a file that
-can still be used. `result` or `error` comes once, last. Unknown events and fields are ignored, and so is a line that isn't
-JSON.
+`progress` may come any number of times: `ProgressLog` thins them for the job's log. `log` is a line for that log which isn't
+thinned (`EventLog` stops at MAX_LOG_LINES). `warning` is a doubt about a file that can still be used, and `candidate` one find
+of a sidecar's source. `result` or `error` comes once, last. Unknown events and fields are ignored, and so is a line that
+isn't JSON.
 
 Nothing here trusts the other side: texts are cut and put on one line, and numbers are checked.
 """
@@ -30,6 +32,8 @@ MESSAGE = 300
 DETAIL = 500
 LOG_EVERY_S = 10.0
 LOG_EVERY_PERCENT = 25.0
+LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING, "error": logging.ERROR}
+MAX_LOG_LINES = 200  # `log` events passed on from one call
 
 
 def one_line(value: Any, limit: int) -> str:
@@ -51,8 +55,8 @@ def number(value: Any) -> float | None:
 
 
 def parse_event(line: bytes) -> dict[str, Any] | None:
-    """One line as an event with checked fields, or None for a line to ignore. A `result` keeps all of its fields as they
-    are: whoever asked for it knows what belongs there, and checks it."""
+    """One line as an event with checked fields, or None for a line to ignore. A `result` and a `candidate` keep all of their
+    fields as they are: whoever asked for them knows what belongs there, and checks it."""
     try:
         raw = json.loads(line.decode("utf-8", "replace"))
     except (ValueError, RecursionError):
@@ -69,7 +73,12 @@ def parse_event(line: bytes) -> dict[str, Any] | None:
         return event
     if kind == "warning":  # the pipeline checks the code, as it does for every plugin's warning
         return {"event": kind, "code": raw.get("code"), "detail": raw.get("detail")}
-    if kind == "result":
+    if kind == "log":
+        message, level = one_line(raw.get("message"), DETAIL), raw.get("level")
+        if not message:
+            return None
+        return {"event": kind, "level": level if isinstance(level, str) and level in LEVELS else "info", "message": message}
+    if kind in ("result", "candidate"):
         return raw
     if kind == "error":
         reason = raw.get("reason")
@@ -95,6 +104,25 @@ class LineReader:
         if len(rest) > MAX_LINE:
             self._skipping = True
         self._rest = b"" if self._skipping else rest
+
+
+class EventLog:
+    """Passes the `progress` and `log` events of one call on to a plugin's logger."""
+
+    def __init__(self, log: logging.Logger):
+        self.log = log
+        self.progress = ProgressLog(log)
+        self._lines = 0
+
+    def __call__(self, event: dict[str, Any]) -> None:
+        if event["event"] == "progress":
+            self.progress(event)
+            return
+        self._lines += 1
+        if self._lines <= MAX_LOG_LINES:
+            self.log.log(LEVELS[event["level"]], "%s", event["message"])
+        elif self._lines == MAX_LOG_LINES + 1:
+            self.log.info("more than %d lines; leaving out the rest", MAX_LOG_LINES)
 
 
 class ProgressLog:
