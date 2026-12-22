@@ -19,6 +19,7 @@ services:
       - sorceress-data:/data  # holds only the helper's key
       # Optional: change how the helper fetches (see "Customising your fetcher" in the README).
       # - ./config.toml:/data/config.toml:ro
+      # A step can run in a container of its own beside this one: see examples/sidecar.
     # No ports: the helper only makes outgoing connections.
 
 volumes:

@@ -1,0 +1,8 @@
+# The helper's config for this example. Every other setting stays as it is without a config file.
+steps = ["ffmpeg-convert"]
+
+[sidecars.convert]
+folder = "/sidecars/convert"   # where compose.yaml mounts the shared folder in the helper
+
+[plugins.ffmpeg-convert]
+format = "flac"

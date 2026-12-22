@@ -44,11 +44,12 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator
 
-from .config import DEFAULT_CANDIDATES, FetcherConfig
+from .config import BUILTIN_STEPS, DEFAULT_CANDIDATES, FetcherConfig
 from .fetch import clean_name, fetch, pick_info, public_addresses_only, url_allowed
 from .plugins import (REASONS, Candidate, Fetched, FetchFailed, Job, JobWarning, NotFound, TryNext,
                       gives_candidates, make_plugin)
 from .search import SongSearch, clock
+from .sidecar import START_WAIT_S, Sidecar, begin_job, check_sidecars, sidecar_step, start_sidecars
 
 log = logging.getLogger(__name__)
 
@@ -147,6 +148,7 @@ class Pipeline:
     max_candidates: int = DEFAULT_CANDIDATES
     search: SongSearch = field(default_factory=SongSearch)  # finds the link for a source with only `fetch`
     clock: Callable[[], float] = time.monotonic
+    sidecars: list[Sidecar] = field(default_factory=list)  # the ones some of the steps run in
 
     def describe(self) -> str:
         return f"sources {', '.join(n for n, _ in self.sources)}; steps {', '.join(n for n, _ in self.steps) or 'none'}"
@@ -157,6 +159,7 @@ class Pipeline:
         limits = dict(job.limits)  # the checks use this copy, so a plugin that changes job.limits changes nothing
         workdir = os.path.realpath(workdir)  # resolved now, before a plugin could put a link in its place
         hunt = _Hunt(job.id, None if lease_s is None else self.clock() + lease_s / 2)
+        begin_job(self.sidecars, lease_s)  # before anything is fetched: without their steps the job can't be done
         held: _File | None = None
         accepted: _File | None = None
         files = self._files(job, workdir, limits, hunt)
@@ -202,6 +205,11 @@ class Pipeline:
                 hunt.note(e.reason)
                 held = e.fallback
         raise hunt.failure()
+
+    def clear_leftovers(self) -> None:
+        """Delete what a helper that was stopped in the middle of a job left in the folders it shares with sidecars."""
+        for sidecar in self.sidecars:
+            sidecar.folder.clear()
 
     # --- the steps -----------------------------------------------------------
 
@@ -489,8 +497,9 @@ def check_output(fetched: Fetched, limits: dict[str, int]) -> Fetched:
 
 
 def build_pipeline(config: FetcherConfig | None = None, *, cache_dir: str | None = None,
-                   fetcher: Callable[..., Fetched] = fetch) -> Pipeline:
-    """Start every configured source and step. Any problem is a ConfigError, raised at start."""
+                   fetcher: Callable[..., Fetched] = fetch, sidecar_wait_s: float = START_WAIT_S) -> Pipeline:
+    """Start every configured source and step. Any problem is a ConfigError, raised at start; a sidecar has
+    `sidecar_wait_s` to be there."""
     from .builtin import YtDlpSource
 
     config = config or FetcherConfig()
@@ -504,6 +513,12 @@ def build_pipeline(config: FetcherConfig | None = None, *, cache_dir: str | None
             else:
                 plugin = make_plugin("source", name, config.options_for(name))
             sources.append((name, plugin))
-        steps = [(name, make_plugin("step", name, config.options_for(name))) for name in config.steps]
+        sidecars = start_sidecars(config, sidecar_wait_s)
+        steps = []
+        for name in config.steps:
+            options = config.options_for(name)
+            step = sidecar_step(name, options, sidecars, name in BUILTIN_STEPS) or make_plugin("step", name, options)
+            steps.append((name, step))
+        check_sidecars(sidecars, sidecar_wait_s)
     return Pipeline(sources=sources, steps=steps, local_hosts=config.local_hosts,
-                    max_candidates=config.max_candidates, search=search)
+                    max_candidates=config.max_candidates, search=search, sidecars=sidecars)

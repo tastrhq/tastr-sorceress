@@ -22,10 +22,12 @@ PREFIX = "/pub/sorceress/v1"
 
 @pytest.fixture(autouse=True)
 def no_real_network(monkeypatch):
-    """Refuse any connection that isn't to the fake site on 127.0.0.1."""
+    """Refuse any connection that isn't to the fake site on 127.0.0.1, or to a Unix socket (a sidecar's, on this machine)."""
     real = socket.socket.connect
 
     def guarded(self, address):
+        if self.family == socket.AF_UNIX:
+            return real(self, address)
         host = address[0] if isinstance(address, tuple) else address
         if host not in ("127.0.0.1", "::1", "localhost"):
             raise OSError(f"test tried to reach {address}")

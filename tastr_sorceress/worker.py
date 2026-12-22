@@ -359,6 +359,7 @@ class Worker:
     def run(self, stop: threading.Event | None = None) -> None:
         stop = stop or threading.Event()
         self.clean_tmp()
+        self.pipeline.clear_leftovers()
         log.info("tastr-sorceress %s (yt-dlp %s) for %s as %r", __version__, yt_dlp_version(),
                  self.settings.url, self.settings.name)
         log.info("Fetching with %s", self.pipeline.describe())

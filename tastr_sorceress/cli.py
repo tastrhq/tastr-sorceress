@@ -12,6 +12,7 @@ from .api import Client, NetworkError, Unauthorized
 from .config import ConfigError, Settings, load_fetcher_config
 from .keystore import KeyStore
 from .pipeline import Pipeline, build_pipeline
+from .sidecar import START_WAIT_S
 from .worker import Worker, yt_dlp_version
 
 
@@ -23,12 +24,12 @@ def _setup_logging(verbose: bool) -> None:
     )
 
 
-def _start_pipeline(settings: Settings, verbose: bool) -> Pipeline:
+def _start_pipeline(settings: Settings, verbose: bool, sidecar_wait_s: float) -> Pipeline:
     """Read the config file, set the log level it asks for, and start its sources and steps. Raises ConfigError."""
     config = load_fetcher_config(settings)
     if not verbose:
         logging.getLogger().setLevel(config.log_level.upper())
-    return build_pipeline(config, cache_dir=Worker.cache_dir_for(settings))
+    return build_pipeline(config, cache_dir=Worker.cache_dir_for(settings), sidecar_wait_s=sidecar_wait_s)
 
 
 def _on_sigterm(signum, frame):  # noqa: ARG001
@@ -97,7 +98,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         settings = Settings.from_env()
         # unpair works even with a broken config file, so a mistake there can't stop it.
-        pipeline = None if args.command == "unpair" else _start_pipeline(settings, args.verbose)
+        # `run` waits for a sidecar that starts at the same time; `status` says at once that it isn't there.
+        wait_s = START_WAIT_S if args.command == "run" else 0.0
+        pipeline = None if args.command == "unpair" else _start_pipeline(settings, args.verbose, wait_s)
     except ConfigError as e:
         print(f"tastr-sorceress: {e}", file=sys.stderr)
         return 2
