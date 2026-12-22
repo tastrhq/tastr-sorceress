@@ -355,11 +355,14 @@ class _Call:
         if not isinstance(fetched, Fetched):
             raise FetchFailed("error", f"{who} gave a {type(fetched).__name__}, not a Fetched")
         checked = check_file(fetched, folder, job.limits, who)
-        if not EXT_RE.fullmatch(checked.ext):
-            raise FetchFailed("error", f"{who} gave a file without a usable type: {checked.ext!r:.40}")
-        name = f"out-{secrets.token_hex(4)}.{checked.ext}"
+        ext = checked.ext
+        if not EXT_RE.fullmatch(ext):  # no reason to fail yet: a later step may find out what it is
+            if ext:
+                log.warning("%s gave a file of the type %.40r, which is taken for unknown", who, ext)
+            ext = ""
+        name = f"out-{secrets.token_hex(4)}" + (f".{ext}" if ext else "")
         os.rename(checked.path, os.path.join(folder, name))
-        return {"path": name, "ext": checked.ext}
+        return {"path": name, "ext": ext}
 
     def _next(self, verdict: TryNext, answer: Callable[[Any], dict[str, Any]]) -> dict[str, Any]:
         said = {"verdict": "next", "reason": verdict.reason, "code": verdict.code}

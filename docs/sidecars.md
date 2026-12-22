@@ -91,6 +91,7 @@ What is different from a plugin inside the helper:
 - A candidate's `source_data` must be plain JSON of at most 16 KiB. It comes back as JSON gives it: a tuple as a list.
   Keep what the download needs there: a candidate's `title` and `channel` come back on one line of at most 300 characters.
 - `job.id` is always `sidecar`, and `job.limits` has no `part_bytes`.
+- A type that isn't 1 to 10 of a-z and 0-9 counts as unknown.
 - A step's file is called `in.` and its type, and its `info` has only the fields in [api.md](api.md), `None` when unknown.
 - Each call runs in a process of its own, so nothing a plugin remembers in memory is there for the next call.
 - When the helper gives up on a call, the plugin gets an exception wherever it is. Stop the programs you started in a
@@ -221,6 +222,7 @@ The last line is one of these:
 ```
 
 - `path` is a bare file name in the call's folder: no folder, no link. `ext` is its type without the dot, and belongs with it.
+  It is `""` when the type isn't known: a later step must say it, or the job fails. Helpers before 0.12.0 refuse `""`.
 - `info` (optional, beside `path` or without it): only the fields that change. `null` drops one. Give the new `duration` when
   the length changed, or `null` when you don't know it. `title`, `artist` and `album` say what the song is; the site gets them
   beside the page's own, with the step's name.

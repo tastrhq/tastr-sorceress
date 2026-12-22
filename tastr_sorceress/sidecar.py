@@ -357,9 +357,9 @@ def _verdict(name: str, answer: dict[str, Any], take: Callable[[dict[str, Any]],
 def _copy_out(name: str, given: dict[str, Any], folder: CallFolder, to: str, job: Job) -> tuple[str, str]:
     """Copy the file an answer names out of the call's folder, into the helper's own folder `to`: its new path and type."""
     ext = given.get("ext")
-    if not isinstance(ext, str) or not EXT_RE.fullmatch(ext):
+    if not isinstance(ext, str) or (ext and not EXT_RE.fullmatch(ext)):  # "" is an answer: a later step may find out
         raise FetchFailed("error", f"{name} gave a new file without its type (`ext`)")
-    target = os.path.join(to, f"{name}-{secrets.token_hex(4)}.{ext}")
+    target = os.path.join(to, f"{name}-{secrets.token_hex(4)}" + (f".{ext}" if ext else ""))
     try:
         folder.take(given["path"], target, job.limits["max_bytes"], name)
     except OSError as e:

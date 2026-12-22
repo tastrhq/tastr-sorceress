@@ -25,7 +25,7 @@ HOSTS = ("youtube.com",)
 # A plugin whose options say what to do. It is installed for the served program and for this one, so that the same plugin can
 # be run both ways.
 PLUGIN = '''
-import dataclasses, json, os, signal, socket, subprocess, time
+import dataclasses, json, os, signal, socket, subprocess, tempfile, time
 from tastr_sorceress.config import ConfigError
 from tastr_sorceress.plugins import Candidate, Fetched, FetchFailed, JobWarning, NotFound, TryNext
 
@@ -129,6 +129,8 @@ class Finder:
         found = Fetched(path, "m4a", {"id": "abc", "extractor": "youtube", "title": candidate.title or "?", "duration": 200,
                                       "album": "LP", "license": "https://creativecommons.org/licenses/by/4.0/", "made_up": 1},
                         warnings=[JobWarning("weak_match", "Only the length fits.")])
+        if self.mode in ("no type", "an odd type"):
+            found.ext = "" if self.mode == "no type" else ".M4A"
         if self.mode == "doubt":
             raise TryNext(f"doubts about {candidate.title}", found, "duration_mismatch")
         return found
@@ -146,11 +148,12 @@ class Tagger:
     def run(self, fetched, job, log):
         log.warning("tagging as %s", self.mode)
         folder, info = os.path.dirname(fetched.path), dict(fetched.info)
-        def new(name="tagged.flac"):
-            with open(os.path.join(folder, name), "wb") as f:
-                f.write(b"new file")
+        def new():
+            file, path = tempfile.mkstemp(dir=folder)
+            os.write(file, b"new file")
+            os.close(file)
             os.remove(fetched.path)
-            return f.name
+            return path
         if self.mode in (None, "same"):
             return fetched
         if self.mode == "looks":
@@ -195,6 +198,8 @@ class Tagger:
         if self.mode == "an odd type":
             fetched.ext = ".M4A"
             return fetched
+        if self.mode == "a new file of no type":
+            return Fetched(new(), "", info)
         if self.mode == "removes it":
             os.remove(fetched.path)
             return fetched
@@ -347,13 +352,15 @@ def outcome(pipeline, workdir, **kw):
 
 
 FINDERS = ["none", "gone", "doubt", "too big", "nothing written", "not a candidate", "no link", "a number", "plain http", "a file",
-           "nothing", "the same twice", "search breaks", "all gone", "fetch breaks", "fetch gives nothing"]
+           "nothing", "the same twice", "search breaks", "all gone", "fetch breaks", "fetch gives nothing", "no type", "an odd type"]
 TAGGERS = ["same", "in place", "type", "type, in the fallback", "no doubts", "names", "warns only", "next", "next with fallback",
            "next with a bad fallback", "fails", "odd reason", "not found", "breaks", "returns nothing", "outside", "names in place",
-           "forgets", "odd info", "no info", "too long", "a type nobody takes", "an odd type", "removes it", "empties it", "a link",
+           "forgets", "odd info", "no info", "too long", "a type nobody takes", "an odd type", "a new file of no type", "removes it",
+           "empties it", "a link",
            "a relative path", "next without a code", "next, odd words", "same warning twice", "many warnings", "drops warnings",
            "warnings aren't a list"]
-MODES = [*((mode, None) for mode in FINDERS), *((None, mode) for mode in TAGGERS), ("doubt", "names"), ("ends badly", "same"),
+MODES = [*((mode, None) for mode in FINDERS), *((None, mode) for mode in TAGGERS), ("doubt", "names"), ("no type", "type"), ("an odd type", "type"),
+         ("no type", "same warning twice"), ("ends badly", "same"),
          ("ends badly", "next")]
 
 

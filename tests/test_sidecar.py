@@ -300,6 +300,7 @@ def test_a_fallback_is_used_when_nothing_better_turns_up(fake, folder, tmp_path,
     ({"verdict": "maybe"}, "error", "a verdict this helper doesn't know: 'maybe'"),
     ({"path": "in.m4a"}, "error", "without its type"),
     ({"path": "in.m4a", "ext": "../x"}, "error", "without its type"),
+    ({"path": "in.m4a", "ext": ""}, "error", "the file type '(none)' is not one the site takes"),  # no later step said it
     ({"path": "missing.m4a", "ext": "m4a"}, "error", "can't be opened"),
     ({"path": "../plugin.sock", "ext": "m4a"}, "error", "not a plain name"),
     ({"path": "in.m4a", "ext": "exe"}, "error", "not one the site takes"),
