@@ -1,4 +1,4 @@
-"""Steps that run in a sidecar: a program beside the helper, reached over a Unix socket in a folder the two share."""
+"""Sources and steps that run in a sidecar: a program beside the helper, reached over a Unix socket in a folder the two share."""
 
 import json
 import logging
@@ -17,18 +17,20 @@ from tastr_sorceress import cli, sidecar as sidecar_mod
 from tastr_sorceress.config import ConfigError, parse_fetcher_config
 from tastr_sorceress.keystore import KeyStore
 from tastr_sorceress.pipeline import build_pipeline
-from tastr_sorceress.plugins import STEP_GROUP, Fetched, FetchFailed, Job, JobWarning
+from tastr_sorceress.plugins import SOURCE_GROUP, STEP_GROUP, Fetched, FetchFailed, Job, JobWarning
 
 LIMITS = {"max_seconds": 600, "max_bytes": 1000, "part_bytes": 5 << 20}
 AUDIO = b"x" * 100
 
 
 class FakeSidecar:
-    """Answers at plugin.sock from a thread. `on_step(request, folder, send)` does a step; the default accepts the file. What
-    it was asked is in `requests`, and `gone` is set once the helper closed a connection on it."""
+    """Answers at plugin.sock from a thread. `on_step(request, folder, send)` does a step; the default accepts the file.
+    `finds` are the candidates of its source, `on_search(request, send)` answers in their place, and `on_fetch(request, folder,
+    send)` fetches one. What it was asked is in `requests`, and `gone` is set once the helper closed a connection on it."""
 
-    def __init__(self, folder, steps=("fake",), on_step=None, describe=None):
+    def __init__(self, folder, steps=("fake",), on_step=None, describe=None, sources=()):
         self.folder, self.steps, self.on_step, self.describe = folder, list(steps), on_step, describe
+        self.sources, self.finds, self.on_search, self.on_fetch = list(sources), [], None, give()
         self.requests = []
         self.gone = threading.Event()
         self.server = None
@@ -67,10 +69,20 @@ class FakeSidecar:
                 if request["call"] == "describe":
                     if self.describe:
                         return self.describe(request, send)
-                    return send("result", versions=[1], name="fake", version="1.0", steps=self.steps)
-                if self.on_step is None:
+                    offer = {"sources": self.sources} if self.sources else {}  # a sidecar with steps only may leave it out
+                    return send("result", versions=[1], name="fake", version="1.0", steps=self.steps, **offer)
+                if request["call"] == "candidates":
+                    if self.on_search is not None:
+                        return self.on_search(request, send)
+                    for find in self.finds:
+                        send("candidate", **find)
                     return send("result")
-                self.on_step(request, os.path.join(self.folder, request["folder"]), send)
+                if request["call"] == "fetch":
+                    self.on_fetch(request, os.path.join(self.folder, request["folder"]), send)
+                elif self.on_step is None:
+                    return send("result")
+                else:
+                    self.on_step(request, os.path.join(self.folder, request["folder"]), send)
                 if conn.recv(1) == b"":
                     self.gone.set()
             except OSError:
@@ -78,6 +90,15 @@ class FakeSidecar:
 
     def calls(self, kind):
         return [r for r in self.requests if r["call"] == kind]
+
+
+def give(data=b"found", **answer):
+    """An `on_fetch` that writes a file and gives it."""
+    def fetch(request, where, send):
+        with open(os.path.join(where, "song.m4a"), "wb") as f:
+            f.write(data)
+        send("result", **{"path": "song.m4a", "ext": "m4a", **answer})
+    return fetch
 
 
 @pytest.fixture
@@ -330,6 +351,247 @@ def test_a_new_file_over_the_limit_is_refused(fake, folder, tmp_path):
     assert e.value.reason == "too_big"
 
 
+# --- a source --------------------------------------------------------------------------
+
+LINK = "https://www.youtube.com/watch?v="
+
+
+def find(n, **more):
+    return {"url": f"{LINK}{n}", "title": f"Find {n}", "duration": 200 + n, "channel": "Band", "source_data": {"n": n}, **more}
+
+
+def searching(fake, folder, *others, finds=(), steps=(), **more):
+    """A pipeline whose first source is the sidecar's; `others` come after it."""
+    fake.sources, fake.finds = ["finder"], list(finds)
+    fake.start()
+    raw = {"sources": ["finder"], "steps": list(steps), "sidecars": {"box": {"folder": folder, **more.pop("box", {})}}, **more}
+    p = build_pipeline(parse_fetcher_config(raw), sidecar_wait_s=2.0)
+    p.sources += [(f"other{n}", s) for n, s in enumerate(others, 1)]
+    return p
+
+
+def search_job(**kw):
+    return job(**{**dict(url=None, search=True, allow_hosts=("youtube.com",)), **kw})
+
+
+def test_a_source_in_a_sidecar_finds_the_song(fake, folder, tmp_path):
+    fake.on_fetch = give(info={"id": "1", "extractor": "youtube", "title": "Page\ntitle", "duration": 201.5, "album": "LP",
+                               "license": "https://creativecommons.org/licenses/by/4.0/", "webpage_url": "https://evil.example",
+                               "made_up": 1, "artist": None})
+    got = searching(fake, folder, finds=[find(1)], steps=["fake"]).run(search_job(), str(tmp_path))
+    assert (fetched_bytes(got), got.ext, got.size) == (b"found", "m4a", 5)
+    assert got.info == {"id": "1", "extractor": "youtube", "title": "Page title", "duration": 201.5, "uploader": None,
+                        "artist": None, "webpage_url": LINK + "1", "upload_date": None, "album": "LP",
+                        "license": "https://creativecommons.org/licenses/by/4.0/", "source": "finder", "steps": ["fake"]}
+    assert os.path.realpath(got.path).startswith(os.path.realpath(tmp_path) + os.sep) and shared_files(folder) == []
+
+
+def test_what_a_sidecars_source_is_told(fake, folder, tmp_path):
+    p = searching(fake, folder, finds=[find(1)], plugins={"finder": {"mode": "standard"}}, max_candidates=4, box={"timeout_s": 40})
+    p.run(search_job(), str(tmp_path), lease_s=900)
+    assert fake.calls("describe")[-1] == {"v": 1, "call": "describe", "options": {"finder": {"mode": "standard"}}}
+    [search], [fetch] = fake.calls("candidates"), fake.calls("fetch")
+    told = {"search": True, "url": None, "hints": {"title": "A song", "artist": "Band", "duration_s": 201},
+            "limits": {"max_seconds": 600, "max_bytes": 1000}, "allow_hosts": ["youtube.com"]}
+    common = {"v": 1, "name": "finder", "options": {"mode": "standard"}, "timeout_s": 40, "job": told}
+    assert search == {**common, "call": "candidates", "max_candidates": 4}
+    assert fetch.pop("folder").startswith("call-")
+    assert fetch == {**common, "call": "fetch", "candidate": find(1)}
+
+
+def test_a_link_job_keeps_its_link(fake, folder, tmp_path):
+    p = searching(fake, folder, finds=[find(1)])
+    p.run(job(), str(tmp_path))  # one without the site's allowlist
+    assert fake.calls("candidates")[0]["job"]["url"] == LINK + "abc" and fake.calls("fetch")[0]["job"]["allow_hosts"] is None
+
+
+def test_a_link_off_the_allowlist_is_never_fetched(fake, folder, tmp_path):
+    finds = [{"url": "https://192.168.1.1/x"}, {"url": "http://www.youtube.com/watch?v=1"}, find(3)]
+    searching(fake, folder, finds=finds).run(search_job(), str(tmp_path))
+    assert [r["candidate"]["url"] for r in fake.calls("fetch")] == [LINK + "3"]
+
+
+def test_it_can_not_offer_more_than_may_be_tried(fake, folder, tmp_path):
+    fake.on_fetch = lambda r, w, send: send("result", verdict="next", reason=f"no {r['candidate']['title']}")
+    p = searching(fake, folder, finds=[find(n) for n in range(1, 40)], max_candidates=2)
+    with pytest.raises(FetchFailed, match="no Find 1; no Find 2$"):
+        p.run(search_job(), str(tmp_path))
+    assert len(fake.calls("fetch")) == 2 and len(fake.calls("candidates")) == 1
+    assert len(list(p.sources[0][1].candidates(search_job(), logging.getLogger("t")))) == 2  # the rest isn't even kept
+
+
+def test_finds_that_make_no_sense_are_left_out(fake, folder, tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    finds = [{}, {"url": 5}, find(1, source_data="x" * 20000), find(2, title=["x"], duration="long", channel={"a": 1})]
+    searching(fake, folder, finds=finds, max_candidates=1).run(search_job(), str(tmp_path))
+    [fetch] = fake.calls("fetch")
+    assert fetch["candidate"] == {"url": LINK + "2", "title": None, "duration": None, "channel": None, "source_data": {"n": 2}}
+    assert len([r for r in caplog.records if "Left out a find" in r.getMessage()]) == 3
+
+
+@pytest.mark.parametrize("answer, why", [({"verdict": "next", "reason": "nothing near 201 s"}, ": nothing near 201 s"), ({}, "")])
+def test_the_next_source_gets_its_turn_when_it_finds_nothing(fake, folder, tmp_path, answer, why):
+    fake.on_search = lambda r, send: send("result", **answer)
+    p = searching(fake, folder, Source())
+    assert p.run(job(), str(tmp_path)).info["source"] == "other1"
+    p.sources.pop()
+    with pytest.raises(FetchFailed) as e:
+        p.run(job(), tempfile.mkdtemp(dir=tmp_path))
+    assert (e.value.reason, e.value.detail) == ("unavailable", f"no source found this track (tried finder){why}")
+
+
+def test_what_goes_wrong_after_a_find_matters_only_without_it(fake, folder, tmp_path):
+    """As with a source inside the helper, which is only asked for the next find when the last one was no good."""
+    def search(request, send):
+        send("candidate", **find(1))
+        send("error", reason="bot_check", detail="asked for a captcha")
+
+    fake.on_search = search
+    p = searching(fake, folder)
+    assert fetched_bytes(p.run(search_job(), str(tmp_path))) == b"found"
+    fake.on_fetch = lambda r, w, send: send("result", verdict="next", reason="gone")
+    with pytest.raises(FetchFailed) as e:
+        p.run(search_job(), tempfile.mkdtemp(dir=tmp_path))
+    assert (e.value.reason, e.value.detail) == ("bot_check", "finder: asked for a captcha")
+
+
+def test_a_find_it_doubts_is_used_when_nothing_better_turns_up(fake, folder, tmp_path):
+    def doubt(request, where, send):
+        with open(os.path.join(where, "s.m4a"), "wb") as f:
+            f.write(b"doubt")
+        send("warning", code="weak", detail="Hm.")
+        send("result", verdict="next", reason="too long", code="duration_mismatch",
+             fallback={"path": "s.m4a", "ext": "m4a", "info": {"title": "It"}})
+
+    fake.on_fetch = doubt
+    got = searching(fake, folder, finds=[find(1)], steps=["fake"]).run(search_job(), str(tmp_path))
+    assert fetched_bytes(got) == b"doubt" and got.info["title"] == "It" and got.info["steps"] == ["fake"]
+    assert got.warnings == [JobWarning("duration_mismatch", "too long", "finder"), JobWarning("weak", "Hm.", "finder")]
+
+
+@pytest.mark.parametrize("answer, reason, detail", [
+    ({"path": None}, "error", "finder gave no file"),
+    ({"ext": None}, "error", "without its type"),
+    ({"path": "../plugin.sock"}, "error", "not a plain name"),
+    ({"path": "other.m4a"}, "error", "can't be opened"),
+    ({"ext": "exe"}, "error", "not one the site takes"),
+    ({"verdict": "perhaps"}, "error", "a verdict this helper doesn't know"),
+    ({"info": {"duration": 601}}, "too_long", "601 s is longer"),
+])
+def test_files_from_a_source_are_checked(fake, folder, tmp_path, answer, reason, detail):
+    fake.on_fetch = give(**answer)
+    with pytest.raises(FetchFailed) as e:
+        searching(fake, folder, finds=[find(1)]).run(search_job(), str(tmp_path))
+    assert e.value.reason == reason and detail in e.value.detail and shared_files(folder) == []
+
+
+def test_a_source_can_not_hand_over_the_helpers_key(fake, folder, site, settings, make_worker):
+    KeyStore(settings.data_dir).save("sor_x")
+    site.valid_keys.add("sor_x")
+    [key] = [os.path.join(settings.data_dir, name) for name in os.listdir(settings.data_dir)]
+
+    def steal(request, where, send):
+        os.symlink(key, os.path.join(where, "audio.m4a"))
+        send("result", path="audio.m4a", ext="m4a")
+
+    fake.on_fetch = steal
+    site.add_job("j1")
+    make_worker(pipeline=searching(fake, folder, finds=[find(1)])).step()
+    assert not site.parts and "named a link" in site.failed["j1"]["detail"]
+    asked = json.dumps(fake.requests)
+    assert "sor_x" not in asked and site.url not in asked and "j1" not in asked
+
+
+def test_a_file_from_a_source_over_the_limit_is_refused(fake, folder, tmp_path):
+    fake.on_fetch = give(b"x" * 1001)
+    with pytest.raises(FetchFailed) as e:
+        searching(fake, folder, finds=[find(1)]).run(search_job(), str(tmp_path))
+    assert e.value.reason == "too_big"
+
+
+def test_a_source_that_is_slow_or_breaks_off_gives_way(fake, folder, tmp_path):
+    def search(request, send):
+        send("candidate", **find(1))
+        send("candidate", **find(2))
+        time.sleep(1.5)
+
+    def fetch(request, where, send):
+        if request["candidate"]["title"] == "Find 1":
+            raise OSError
+        time.sleep(1.5)
+
+    fake.on_search, fake.on_fetch = search, fetch
+    p = searching(fake, folder, Source(), box={"timeout_s": 1}, max_candidates=5)
+    got = p.run(search_job(url=LINK + "abc", search=False), str(tmp_path))
+    assert got.info["source"] == "other1" and len(fake.calls("fetch")) == 2 and shared_files(folder) == []
+
+
+def test_a_missing_one_with_only_a_source_is_left_out_of_the_job(fake, folder, tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(sidecar_mod, "JOB_WAIT_S", 0.0)
+    p = searching(fake, folder, Source())
+    fake.stop()
+    assert p.run(job(), str(tmp_path)).info["source"] == "other1"
+    assert "the sidecar 'box' is not there" in caplog.text and "leaving it out of this job" in caplog.text
+    alone = p.sources.pop()
+    with pytest.raises(FetchFailed, match="the sidecar 'box' is not there") as e:  # not "no source found it": none looked
+        p.run(job(), tempfile.mkdtemp(dir=tmp_path))
+    assert e.value.reason == "error"
+    fake.start()
+    fake.finds = [find(1)]
+    p.sources.append(alone)
+    assert p.run(job(), tempfile.mkdtemp(dir=tmp_path)).info["source"] == "finder"  # back for the next job
+
+
+def test_a_missing_one_with_a_step_too_fails_the_job(fake, folder, tmp_path, monkeypatch):
+    monkeypatch.setattr(sidecar_mod, "JOB_WAIT_S", 0.0)
+    other = Source()
+    p = searching(fake, folder, other, steps=["fake"])
+    fake.stop()
+    with pytest.raises(FetchFailed, match="the sidecar 'box' is not there") as e:
+        p.run(job(), str(tmp_path))
+    assert e.value.reason == "error" and other.runs == 0
+
+
+def test_a_sources_name_must_mean_one_thing(fake, folder, monkeypatch):
+    fake.sources = ["yt-dlp", "finder"]
+    fake.start()
+    with pytest.raises(ConfigError, match="offers the source 'yt-dlp', which is the name of a built-in one"):
+        build_pipeline(parse_fetcher_config({"sources": ["yt-dlp"], "sidecars": {"box": {"folder": folder}}}), sidecar_wait_s=2)
+
+    class EntryPoint:
+        name, value = "finder", "pkg:Finder"
+
+    monkeypatch.setattr(sidecar_mod, "installed", lambda group: {"finder": [EntryPoint]} if group == SOURCE_GROUP else {})
+    with pytest.raises(ConfigError, match="the source 'finder' is offered by the sidecar 'box' and by the installed plugin pkg:F"):
+        build_pipeline(parse_fetcher_config({"sources": ["finder"], "sidecars": {"box": {"folder": folder}}}), sidecar_wait_s=2)
+
+
+def test_a_step_is_no_source(fake, folder):
+    fake.start()
+    with pytest.raises(ConfigError, match="unknown source 'fake'"):
+        build_pipeline(parse_fetcher_config({"sources": ["fake"], "sidecars": {"box": {"folder": folder}}}), sidecar_wait_s=2)
+
+
+def test_log_lines_reach_the_jobs_log(fake, folder, tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+
+    def talk(request, where, send):
+        send("log", level="warning", message="two\nlines")
+        send("log", level="shout", message="odd level")
+        send("log", level="debug", message="detail")
+        send("log", message=5)
+        for n in range(300):
+            send("log", level="info", message=f"line {n}")
+        send("result")
+
+    fake.on_step = talk
+    fake.start()
+    pipeline(raw_config(folder)).run(job(), str(tmp_path))
+    lines = [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "tastr_sorceress.step.fake"]
+    assert lines[:4] == [("WARNING", "two lines"), ("INFO", "odd level"), ("DEBUG", "detail"), ("INFO", "line 0")]
+    assert len(lines) == 201 and lines[-1] == ("INFO", "more than 200 lines; leaving out the rest")
+
+
 # --- time, and a sidecar that goes away --------------------------------------------------
 
 
@@ -430,7 +692,7 @@ def test_a_job_fails_when_an_update_dropped_the_step(fake, folder, tmp_path):
     fake.start()
     p = pipeline(raw_config(folder))
     fake.steps = ["other"]
-    with pytest.raises(FetchFailed, match="doesn't offer the step 'fake'; it offers 'other'"):
+    with pytest.raises(FetchFailed, match="doesn't offer the step 'fake'; it offers the step 'other'"):
         p.run(job(), str(tmp_path))
 
 
@@ -510,7 +772,7 @@ def test_a_name_must_mean_one_thing(fake, folder, monkeypatch):
 
 def test_one_that_nothing_uses_is_a_mistake(fake, folder):
     fake.start()
-    with pytest.raises(ConfigError, match=r"\[sidecars.box\] is set but none of its steps is in steps \(it offers 'fake'\)"):
+    with pytest.raises(ConfigError, match=r"\[sidecars.box\] is set but nothing it offers is in sources or steps \(it offers the step 'fake'\)"):
         pipeline({"sidecars": {"box": {"folder": folder}}})
 
 

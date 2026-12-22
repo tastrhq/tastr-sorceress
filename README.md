@@ -131,7 +131,7 @@ local_hosts = ["lidarr.lan", "192.168.1.20:8686"]
 # [plugins.my-source]
 # url = "http://lidarr.lan:8686"
 
-# A program beside the helper that offers steps: see "Steps in a container of their own" below.
+# A program beside the helper that offers sources and steps: see "A container of their own" below.
 # [sidecars.convert]
 # folder = "/sidecars/convert"
 ```
@@ -216,22 +216,20 @@ your network by mistake:
   a program of its own.)
 - Plugins never get the helper's key, and the site is told which source and steps handled each link.
 
-### Steps in a container of their own
+### A container of their own
 
-A step can run in a second container beside the helper, a *sidecar*. The official image then runs unchanged and keeps
-updating itself, and you never build your own just because a step needs ffmpeg or another program. The two share one folder
-and nothing else: the sidecar never gets the helper's key or your site's address, only a copy of each file and what is known
-about the song.
+Sources and steps can run in a second container beside the helper, a *sidecar*. The official image then runs unchanged and
+keeps updating itself, and the one with your key holds nothing else. The two share one folder and nothing else: the sidecar
+never gets the helper's key or your site's address, only what is known about the song and, for a step, a copy of the file.
 
 [`examples/sidecar`](examples/sidecar) is a complete one that converts files with ffmpeg and has no network at all:
 its `compose.yaml` runs it beside the official image. [docs/sidecars.md](docs/sidecars.md) says how to set one up and how to
-write your own, in any language.
+write your own, in any language. If you have a plugin in an image of your own already, `tastr-sorceress serve-plugins` in that
+image [makes it a sidecar](docs/sidecars.md#serving-the-plugins-you-have), with nothing to rewrite.
 
 **A sidecar that has internet access can also reach the devices on your home network.** The helper's own rule against that
-holds inside the helper only, and it can't see what a sidecar connects to. Give one that needs no internet
-`network_mode: none`, and run only sidecars you have read or trust.
-
-For now a sidecar offers steps only. A source is a plugin in your own image, as below.
+holds inside the helper only, and it can't see what a sidecar connects to, nor whether its source fetched the link it was
+given. Give one that needs no internet `network_mode: none`, and run only sidecars you have read or trust.
 
 ### Plugins and your own image
 
@@ -245,7 +243,7 @@ in the title and artist for the steps after it, and a step that turns down a fil
 your own image from the official one with the plugin and ffmpeg added. Rebuild your image whenever the official one updates.
 
 A plugin runs inside the helper with the helper's permissions and could read its key, so install only plugins you have read
-or trust; for a step that brings its own programs, a sidecar is the better place.
+or trust; for one that brings its own programs, a sidecar is the better place, and `serve-plugins` runs it there unchanged.
 The checks above keep mistakes away from the site and your network; they don't make a hostile plugin safe.
 
 **You are responsible for what your own sources fetch.** This project ships only the yt-dlp source and an example

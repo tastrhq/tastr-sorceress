@@ -1,15 +1,16 @@
-"""The `tastr-sorceress` command: run (default), status, unpair."""
+"""The `tastr-sorceress` command: run (default), status, unpair, serve-plugins."""
 
 from __future__ import annotations
 
 import argparse
 import logging
+import os
 import signal
 import sys
 
 from . import __version__
 from .api import Client, NetworkError, Unauthorized
-from .config import ConfigError, Settings, load_fetcher_config
+from .config import ConfigError, Settings, check_log_level, load_fetcher_config
 from .keystore import KeyStore
 from .pipeline import Pipeline, build_pipeline
 from .sidecar import START_WAIT_S
@@ -82,6 +83,24 @@ def cmd_unpair(settings: Settings, pipeline: Pipeline | None) -> int:  # noqa: A
     return 0
 
 
+def cmd_serve_plugins(verbose: bool) -> int:
+    """Offer the installed plugins to a helper elsewhere. This side has no site, no key and no config file."""
+    from .serve import serve_from_env
+
+    signal.signal(signal.SIGTERM, _on_sigterm)
+    try:
+        level = (os.environ.get("SORCERESS_LOG_LEVEL") or "info").strip()
+        if not verbose:
+            logging.getLogger().setLevel(check_log_level(level, "SORCERESS_LOG_LEVEL").upper())
+        serve_from_env(dict(os.environ))
+    except ConfigError as e:
+        print(f"tastr-sorceress: {e}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        logging.getLogger(__name__).info("Stopping.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tastr-sorceress",
@@ -90,11 +109,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"tastr-sorceress {__version__}")
     parser.add_argument("-v", "--verbose", action="store_true", help="log more detail")
     parser.add_argument(
-        "command", nargs="?", default="run", choices=["run", "status", "unpair"],
-        help="run (default): pair if needed, then fetch jobs; status: show the pairing; unpair: delete the key",
+        "command", nargs="?", default="run", choices=["run", "status", "unpair", "serve-plugins"],
+        help="run (default): pair if needed, then fetch jobs; status: show the pairing; unpair: delete the key; "
+             "serve-plugins: offer the installed plugins to a helper in another container (docs/sidecars.md)",
     )
     args = parser.parse_args(argv)
     _setup_logging(args.verbose)
+    if args.command == "serve-plugins":
+        return cmd_serve_plugins(args.verbose)
     try:
         settings = Settings.from_env()
         # unpair works even with a broken config file, so a mistake there can't stop it.

@@ -74,7 +74,8 @@ Whatever a plugin does, the helper keeps its own rules (see `pipeline.py`): a li
 anything is fetched from it, the final file must stay within the job's limits and be a type the site takes, the job's
 folder is deleted afterwards, and name lookups to private addresses are refused unless the config lists the host. Plugins
 never see the helper's key. They do run in the helper's process with its permissions, so install only plugins you
-trust. A step that brings its own programs can run outside the helper instead: see `sidecar.py` and docs/sidecars.md.
+trust. The same plugin can run in a container of its own instead, away from the key: `tastr-sorceress serve-plugins`
+(`serve.py`, and docs/sidecars.md for the few differences).
 """
 
 from __future__ import annotations
