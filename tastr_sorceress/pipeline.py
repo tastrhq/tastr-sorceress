@@ -49,7 +49,7 @@ from .fetch import clean_name, fetch, pick_info, public_addresses_only, url_allo
 from .plugins import (REASONS, Candidate, Fetched, FetchFailed, Job, JobWarning, NotFound, TryNext,
                       gives_candidates, make_plugin)
 from .search import SongSearch, clock
-from .sidecar import JOB_WAIT_S, START_WAIT_S, Sidecar, check_sidecars, sidecar_step, start_sidecars
+from .sidecar import START_WAIT_S, Sidecar, begin_job, check_sidecars, sidecar_step, start_sidecars
 
 log = logging.getLogger(__name__)
 
@@ -159,8 +159,7 @@ class Pipeline:
         limits = dict(job.limits)  # the checks use this copy, so a plugin that changes job.limits changes nothing
         workdir = os.path.realpath(workdir)  # resolved now, before a plugin could put a link in its place
         hunt = _Hunt(job.id, None if lease_s is None else self.clock() + lease_s / 2)
-        for sidecar in self.sidecars:  # before anything is fetched: without its steps the job can't be done
-            sidecar.begin_job(lease_s, time.monotonic() + JOB_WAIT_S)
+        begin_job(self.sidecars, lease_s)  # before anything is fetched: without their steps the job can't be done
         held: _File | None = None
         accepted: _File | None = None
         files = self._files(job, workdir, limits, hunt)

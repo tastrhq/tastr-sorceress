@@ -369,6 +369,26 @@ def test_the_lease_leaves_time_to_upload(fake, folder, tmp_path):
         p.steps[0][1].run(Fetched(_write(tmp_path), "m4a", {}), job(), logging.getLogger("t"))
 
 
+def test_all_sidecars_share_one_end_and_one_wait(fake, folder, tmp_path, monkeypatch):
+    """A slow first one takes from the job's time, and doesn't move the end for those after it."""
+    other = tempfile.mkdtemp(prefix="sc-", dir="/tmp")
+    two = FakeSidecar(other, steps=["tagger"]).start()
+    fake.start()
+    try:
+        p = pipeline({"steps": ["fake", "tagger"], "sidecars": {"one": {"folder": folder}, "two": {"folder": other}}})
+        waits = []
+        for box in p.sidecars:
+            monkeypatch.setattr(box, "describe", lambda until, real=box.describe: (waits.append(until), time.sleep(0.3), real(until))[2])
+        started = time.monotonic()
+        p.run(job(), str(tmp_path), lease_s=100)
+        one, second = p.sidecars
+        assert one.ends_at == second.ends_at and started + 50 <= one.ends_at < started + 50.3
+        assert len(waits) == 2 and waits[0] == waits[1]
+    finally:
+        two.stop()
+        shutil.rmtree(other)
+
+
 def _write(tmp_path):
     path = tmp_path / "audio.m4a"
     path.write_bytes(AUDIO)
@@ -396,7 +416,7 @@ def test_a_job_waits_for_one_that_is_updating(fake, folder, tmp_path):
 
 
 def test_a_job_fails_before_fetching_when_one_is_gone(fake, folder, tmp_path, monkeypatch):
-    monkeypatch.setattr("tastr_sorceress.pipeline.JOB_WAIT_S", 0.0)
+    monkeypatch.setattr(sidecar_mod, "JOB_WAIT_S", 0.0)
     source = Source()
     fake.start()
     p = pipeline(raw_config(folder), source)

@@ -123,10 +123,10 @@ class Sidecar:
         self.options[step] = options
         return SidecarStep(step, self)
 
-    def begin_job(self, lease_s: float | None, give_up_at: float) -> None:
-        """Before anything is fetched for a job: how long its calls may take, and whether the sidecar is there and still
+    def begin_job(self, ends_at: float | None, give_up_at: float) -> None:
+        """Before anything is fetched for a job: when its calls must be over, and whether the sidecar is there and still
         offers what the config uses. It may have been updated since the last job."""
-        self.ends_at = None if lease_s is None else self.clock() + max(lease_s - UPLOAD_S, lease_s / 2)
+        self.ends_at = ends_at
         try:
             self.offered = self.describe(give_up_at).steps
         except _Refused as e:
@@ -208,6 +208,15 @@ class Sidecar:
                 raise _Broken(f"took longer than {timeout_s:.0f} s") from None
             except OSError as e:
                 raise _Broken(f"stopped before it gave an answer ({e.strerror or e})") from None
+
+
+def begin_job(sidecars: list[Sidecar], lease_s: float | None) -> None:
+    """Get every sidecar ready for a job. They share one end, which leaves time for the upload, and one wait: a slow one
+    takes from the job's time and doesn't move the end for the others."""
+    now = time.monotonic()
+    ends_at = None if lease_s is None else now + max(lease_s - UPLOAD_S, lease_s / 2)
+    for sidecar in sidecars:
+        sidecar.begin_job(ends_at, now + JOB_WAIT_S)
 
 
 class SidecarStep:
