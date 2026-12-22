@@ -106,7 +106,8 @@ class Sidecar:
     def describe(self, give_up_at: float) -> _Offer:
         """Ask what it offers, sending the options of what is in use so that it can check them. Until `give_up_at` it asks
         again while nobody answers."""
-        request = {"v": PROTOCOL, "call": "describe", "options": self.options}
+        request = {"v": PROTOCOL, "call": "describe", "sources": self.uses["source"], "steps": self.uses["step"],
+                   "options": self.options}
         while True:
             try:
                 answer = self._ask(request, DESCRIBE_S)

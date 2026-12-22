@@ -89,6 +89,7 @@ What is different from a plugin inside the helper:
   which a sidecar doesn't have; `serve-plugins` refuses it.
 - `candidates()` is asked for all the finds the helper may try at once (`max_candidates`), not one at a time.
 - A candidate's `source_data` must be plain JSON of at most 16 KiB. It comes back as JSON gives it: a tuple as a list.
+  Keep what the download needs there: a candidate's `title` and `channel` come back on one line of at most 300 characters.
 - `job.id` is always `sidecar`, and `job.limits` has no `part_bytes`.
 - A step's file is called `in.` and its type, and its `info` has only the fields in [api.md](api.md), `None` when unknown.
 - Each call runs in a process of its own, so nothing a plugin remembers in memory is there for the next call.
@@ -130,17 +131,18 @@ UTF-8, end with a newline and are at most 64 KiB. The helper sends nothing after
 What the sidecar offers, and whether its options are right.
 
 ```
-> {"v": 1, "call": "describe", "options": {"ffmpeg-convert": {"format": "flac"}}}
+> {"v": 1, "call": "describe", "sources": [], "steps": ["ffmpeg-convert"], "options": {"ffmpeg-convert": {"format": "flac"}}}
 < {"event": "result", "versions": [1], "name": "ffmpeg-convert", "version": "1.0", "sources": [], "steps": ["ffmpeg-convert"]}
 ```
 
 - `versions`: the versions of this contract the sidecar speaks. Answer `describe` with them whatever `v` says, so that the
   helper can say which side to update.
-- `sources` and `steps`: their names, of lower-case letters, digits, `.`, `_` and `-`; leave out the one you have none of. A
-  name the helper has built in (`yt-dlp`; `copy`, `convert`), or that an installed plugin or another sidecar also offers, stops
-  the helper when the config uses it. Helpers before 0.12.0 use steps only.
-- `options`: for each source and step the config uses, its `[plugins.<name>]` table. Check them, and answer an `error` that
-  names the mistake. It is empty the first time the helper asks, when it doesn't know yet which names are whose.
+- `sources` and `steps` in the answer: their names, of lower-case letters, digits, `.`, `_` and `-`; leave out the one you have
+  none of. A name the helper has built in (`yt-dlp`; `copy`, `convert`), or that an installed plugin or another sidecar also
+  offers, stops the helper when the config uses it. Helpers before 0.12.0 use steps only.
+- In the request, `sources` and `steps` are the ones the config uses, and `options` has the `[plugins.<name>]` table of each.
+  Check those, and answer an `error` that names the mistake. All three are empty the first time the helper asks, when it doesn't
+  know yet which names are whose. Helpers before 0.12.0 send `options` only, for steps.
 
 Answer within 5 seconds.
 

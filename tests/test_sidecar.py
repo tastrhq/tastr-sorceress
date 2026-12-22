@@ -200,8 +200,9 @@ def test_what_a_sidecar_is_told(fake, folder, tmp_path):
     p = pipeline(raw_config(folder, options={"format": "flac"}, timeout_s=40), source)
     p.run(job(search=False), str(tmp_path), lease_s=900)
     first, checked, before_job = fake.calls("describe")
-    assert first == {"v": 1, "call": "describe", "options": {}}
-    assert checked == before_job == {"v": 1, "call": "describe", "options": {"fake": {"format": "flac"}}}
+    assert first == {"v": 1, "call": "describe", "sources": [], "steps": [], "options": {}}
+    assert checked == before_job == {"v": 1, "call": "describe", "sources": [], "steps": ["fake"],
+                                     "options": {"fake": {"format": "flac"}}}
     [step] = fake.calls("step")
     assert step.pop("folder").startswith("call-")
     assert step == {
@@ -389,7 +390,8 @@ def test_a_source_in_a_sidecar_finds_the_song(fake, folder, tmp_path):
 def test_what_a_sidecars_source_is_told(fake, folder, tmp_path):
     p = searching(fake, folder, finds=[find(1)], plugins={"finder": {"mode": "standard"}}, max_candidates=4, box={"timeout_s": 40})
     p.run(search_job(), str(tmp_path), lease_s=900)
-    assert fake.calls("describe")[-1] == {"v": 1, "call": "describe", "options": {"finder": {"mode": "standard"}}}
+    assert fake.calls("describe")[-1] == {"v": 1, "call": "describe", "sources": ["finder"], "steps": [],
+                                          "options": {"finder": {"mode": "standard"}}}
     [search], [fetch] = fake.calls("candidates"), fake.calls("fetch")
     told = {"search": True, "url": None, "hints": {"title": "A song", "artist": "Band", "duration_s": 201},
             "limits": {"max_seconds": 600, "max_bytes": 1000}, "allow_hosts": ["youtube.com"]}

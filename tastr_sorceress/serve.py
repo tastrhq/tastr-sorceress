@@ -32,7 +32,7 @@ from . import __version__
 from .config import BUILTIN_SOURCES, BUILTIN_STEPS, MAX_SOCKET_PATH, NAME_RE, SIDECAR_SOCKET, ConfigError, parse_local_host
 from .events import LEVELS, MAX_LINE
 from .fetch import pick_info, public_addresses_only
-from .pipeline import check_file, plugin_log
+from .pipeline import TAG_FIELDS, check_file, plugin_log
 from .plugins import (REASONS, SOURCE_GROUP, STEP_GROUP, Candidate, Fetched, FetchFailed, Job, JobWarning, NotFound, TryNext,
                       clean_hints, gives_candidates, installed, make_plugin)
 from .shared import SharedFolder, is_bare_name
@@ -259,10 +259,12 @@ class _Call:
         call, name, options = request.get("call"), request.get("name"), request.get("options") or {}
         if call == "describe":
             if request.get("v") == PROTOCOL:
-                for wanted, its_options in options.items():
-                    for kind in self.offer:
+                # A helper before 0.12.0 doesn't say what it uses; it knows steps only.
+                uses = {"source": request.get("sources") or (), "step": request.get("steps") or ()}
+                for kind, names in uses.items() if any(uses.values()) else [("step", options)]:
+                    for wanted in names:
                         if wanted in self.offer[kind]:
-                            self._start(kind, wanted, its_options)
+                            self._start(kind, wanted, options.get(wanted) or {})
             return {"versions": [PROTOCOL], "name": "tastr-sorceress serve-plugins", "version": __version__,
                     "sources": self.offer["source"], "steps": self.offer["step"]}
         kind = {"candidates": "source", "fetch": "source", "step": "step"}.get(call)
@@ -298,7 +300,8 @@ class _Call:
                 if size > MAX_SOURCE_DATA:
                     raise FetchFailed("error", f"a candidate's source_data has {size} bytes; a sidecar's may have "
                                                f"{MAX_SOURCE_DATA}")
-                self.send("candidate", url=found.url, title=found.title, duration=found.duration, channel=found.channel,
+                url = found.url if isinstance(found.url, str) else ""  # not a link: the helper refuses it, and says why
+                self.send("candidate", url=url, title=found.title, duration=found.duration, channel=found.channel,
                           source_data=found.source_data)
         except (NotFound, TryNext) as e:
             return {"verdict": "next", "reason": str(e)}
@@ -334,7 +337,7 @@ class _Call:
             same = isinstance(fetched, Fetched) and (fetched.path, fetched.ext, _stamp(path)) == (path, ext, stamp)
             file = {} if same else self._file(fetched, folder, job, who)
             self._warn(given, fetched, known=known)  # a step may add to the file it was given and return a new one
-            after = _known(fetched.info)
+            after = {k: v for k, v in _known(fetched.info).items() if k not in TAG_FIELDS or isinstance(fetched.info.get(k), str)}
             changes = {k: after.get(k) for k in {**before, **after} if after.get(k) != before.get(k)}
             return {**file, **({"info": changes} if changes else {})}
 

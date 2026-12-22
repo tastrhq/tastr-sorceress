@@ -68,6 +68,17 @@ class Finder:
             yield Candidate("https://www.youtube.com/watch?v=1", source_data={1, 2})
         if self.mode == "not a candidate":
             yield "https://www.youtube.com/watch?v=1"
+        if self.mode in ("no link", "a number", "plain http", "a file"):
+            yield Candidate({"no link": None, "a number": 5, "plain http": "http://youtube.com/watch?v=1",
+                             "a file": "file:///etc/hosts"}[self.mode])
+            return
+        if self.mode == "nothing":
+            return
+        if self.mode == "the same twice":
+            yield Candidate("https://www.youtube.com/watch?v=1", "One", source_data=1)
+            yield Candidate("https://www.youtube.com/watch?v=1", "One", source_data=2)
+        if self.mode == "search breaks":
+            raise ValueError("a mistake in the search")
         if self.mode == "guard":
             try:
                 socket.getaddrinfo("localhost", 80)
@@ -103,6 +114,12 @@ class Finder:
             with open(os.path.join(workdir, "a.m4a"), "wb") as f:
                 f.write(b"x" * 1001)
             return Fetched(f.name, "m4a", {})
+        if self.mode == "all gone":
+            raise TryNext(f"{candidate.source_data} is gone")
+        if self.mode == "fetch breaks":
+            raise ValueError("a mistake in the download")
+        if self.mode == "fetch gives nothing":
+            return None
         if self.mode == "gone" and candidate.url.endswith("=1"):
             raise NotFound("it is gone")
         os.mkdir(os.path.join(workdir, "sub"))
@@ -158,6 +175,53 @@ class Tagger:
             fetched.warnings.append(JobWarning("degraded_tags", "From the file name."))
             info.update(title="Real name", artist="Real band", duration=None)
             return Fetched(new(), "flac", info, warnings=[JobWarning("artist_mismatch", "Another artist.")])
+        if self.mode == "names in place":
+            fetched.info["title"] = "Real name"
+            return fetched
+        if self.mode == "forgets":
+            for field in ("title", "album", "id", "license"):
+                fetched.info.pop(field)
+            return fetched
+        if self.mode == "odd info":
+            return Fetched(fetched.path, fetched.ext, {"title": ["a"], "artist": 7, "album": "LP", "artists": ["A", "B"]})
+        if self.mode == "no info":
+            return Fetched(fetched.path, fetched.ext, None)
+        if self.mode == "too long":
+            fetched.info["duration"] = 100000
+            return fetched
+        if self.mode == "a type nobody takes":
+            fetched.ext = "exe"
+            return fetched
+        if self.mode == "an odd type":
+            fetched.ext = ".M4A"
+            return fetched
+        if self.mode == "removes it":
+            os.remove(fetched.path)
+            return fetched
+        if self.mode == "empties it":
+            open(fetched.path, "w").close()
+            return fetched
+        if self.mode == "a link":
+            os.symlink(fetched.path, os.path.join(folder, "link.m4a"))
+            return Fetched(os.path.join(folder, "link.m4a"), "m4a", info)
+        if self.mode == "a relative path":
+            return Fetched(os.path.basename(fetched.path), "m4a", info)
+        if self.mode == "next without a code":
+            raise TryNext("No")
+        if self.mode == "next, odd words":
+            raise TryNext("two\\nlines", fetched, "NOT A CODE")
+        if self.mode == "same warning twice":
+            fetched.warnings += [JobWarning("weak_match", "Only the length fits."), JobWarning("weak_match", "Only the length fits.")]
+            return fetched
+        if self.mode == "many warnings":
+            fetched.warnings += [JobWarning(f"w{n}", "Hm " * 200) for n in range(30)]
+            return fetched
+        if self.mode == "drops warnings":
+            fetched.warnings.clear()
+            return fetched
+        if self.mode == "warnings aren't a list":
+            fetched.warnings = "none"
+            return fetched
         if self.mode == "warns only":
             return Fetched(fetched.path, fetched.ext, info, warnings=[JobWarning("weak_tags", "Hm."), "not a warning"])
         if self.mode == "next":
@@ -194,6 +258,7 @@ yt-dlp = served_plugin:Finder
 
 [tastr_sorceress.steps]
 tagger = served_plugin:Tagger
+one-file = served_plugin:Tagger
 """
 
 
@@ -281,12 +346,15 @@ def outcome(pipeline, workdir, **kw):
         return f.read(), got.ext, got.size, got.info, got.warnings
 
 
-MODES = [(None, "same"), (None, "in place"), (None, "type"), (None, "type, in the fallback"), (None, "no doubts"), (None, "names"),
-         (None, "warns only"), (None, "next"),
-         (None, "next with fallback"), (None, "next with a bad fallback"), (None, "fails"), (None, "odd reason"),
-         (None, "not found"), (None, "breaks"), (None, "returns nothing"), (None, "outside"), ("none", None), ("gone", None),
-         ("doubt", None), ("doubt", "names"), ("too big", None), ("nothing written", None), ("not a candidate", None),
-         ("ends badly", "same"), ("ends badly", "next")]
+FINDERS = ["none", "gone", "doubt", "too big", "nothing written", "not a candidate", "no link", "a number", "plain http", "a file",
+           "nothing", "the same twice", "search breaks", "all gone", "fetch breaks", "fetch gives nothing"]
+TAGGERS = ["same", "in place", "type", "type, in the fallback", "no doubts", "names", "warns only", "next", "next with fallback",
+           "next with a bad fallback", "fails", "odd reason", "not found", "breaks", "returns nothing", "outside", "names in place",
+           "forgets", "odd info", "no info", "too long", "a type nobody takes", "an odd type", "removes it", "empties it", "a link",
+           "a relative path", "next without a code", "next, odd words", "same warning twice", "many warnings", "drops warnings",
+           "warnings aren't a list"]
+MODES = [*((mode, None) for mode in FINDERS), *((None, mode) for mode in TAGGERS), ("doubt", "names"), ("ends badly", "same"),
+         ("ends badly", "next")]
 
 
 def test_a_plugin_does_the_same_in_a_sidecar_as_inside_the_helper(serve, folder, site_packages, notes, tmp_path, monkeypatch):
@@ -305,7 +373,7 @@ def test_a_plugin_does_the_same_in_a_sidecar_as_inside_the_helper(serve, folder,
             if got != expect:
                 wrong.append((modes, link, expect, got))
     assert wrong == []
-    assert seen == {"a file", "unavailable", "error", "too_long", "too_big", "bot_check"}  # the cases say something
+    assert seen == {"a file", "unavailable", "error", "too_long", "too_big", "bot_check", "not_allowed"}  # the cases say something
     assert os.listdir(folder) == ["plugin.sock"]
 
 
@@ -353,6 +421,13 @@ def test_a_whole_job(serve, folder, notes, site, settings, make_worker, caplog):
     assert ("finder", "info", "fetching Eén") in lines and ("tagger", "warning", "tagging as names") in lines
     assert not any(text == "a detail" for _, _, text in lines)  # debug, which this log didn't ask for
     assert "a detail" not in serve.log() and "tagging as names" in serve.log()  # and it is in the container's own log
+
+
+def test_only_what_the_config_uses_is_checked(serve, folder, notes, tmp_path):
+    """The source of the same name can't run in a sidecar, but nobody asked for it."""
+    serve()
+    raw = {"sources": ["finder"], "steps": ["one-file"], "plugins": {"finder": {"notes": str(notes)}, "one-file": {"mode": "same"}}}
+    assert outcome(build({**raw, **sidecar(folder)}), tmp_path / "w")[1] == "m4a"
 
 
 def test_only_as_many_finds_as_can_be_tried_are_looked_for(serve, folder, notes, tmp_path):
@@ -410,6 +485,8 @@ def test_what_it_answers(serve, folder, notes, tmp_path):
         assert why in ask(folder, request)[-1]["detail"]
     assert ask(folder, b"not json\n") == []
     assert ask(folder, {"v": 1, "call": "describe"})[0]["event"] == "result"  # none of that stopped it
+    older = {"v": 1, "call": "describe", "options": {"one-file": {"mode": "same"}, "tagger": 5}}  # what helper 0.11.0 sends
+    assert "tagger" in ask(folder, older)[0]["detail"] and ask(folder, {**older, "options": {"one-file": {}}})[0]["event"] == "result"
 
 
 # --- a call the helper gives up on ---------------------------------------------------------
