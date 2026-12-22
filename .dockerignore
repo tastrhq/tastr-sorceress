@@ -8,5 +8,5 @@
 !image/requirements.lock
 !image/lock-tools.txt
 !tests/
-!examples/plugin/
+!examples/
 **/__pycache__/

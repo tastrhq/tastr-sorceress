@@ -96,10 +96,24 @@ PREFER_CHOICES = ("m4a",)  # what [yt-dlp] prefer may name; leave it out for yt-
 DEFAULT_CANDIDATES = 3  # finds tried per job, over all sources
 MAX_CANDIDATES = 10  # the most max_candidates may ask for
 
-TOP_KEYS = ("log_level", "sources", "steps", "max_candidates", "copy", "convert", "yt-dlp", "network", "plugins")
+SIDECAR_SOCKET = "plugin.sock"  # where a sidecar listens, in the folder it shares with the helper
+MAX_SOCKET_PATH = 103  # bytes: the longest path of a Unix socket on macOS (Linux takes 107)
+SIDECAR_TIMEOUT_S = 300  # how long one call may take, unless the config says otherwise
+MAX_SIDECAR_TIMEOUT_S = 3600
+
+TOP_KEYS = ("log_level", "sources", "steps", "max_candidates", "copy", "convert", "yt-dlp", "network", "plugins", "sidecars")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 BITRATE_RE = re.compile(r"[1-9][0-9]{1,3}k")
 LOCAL_HOST_RE = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
+
+
+@dataclass(frozen=True)
+class SidecarConfig:
+    """A program beside the helper that offers steps (sidecar.py)."""
+
+    name: str
+    folder: str  # shared with it; its socket is SIDECAR_SOCKET in there
+    timeout_s: int = SIDECAR_TIMEOUT_S
 
 
 @dataclass(frozen=True)
@@ -119,6 +133,7 @@ class FetcherConfig:
     # (host, port) pairs a plugin may reach although they resolve to private addresses; port None means any.
     local_hosts: frozenset[tuple[str, str | None]] = frozenset()
     plugins: dict[str, dict[str, Any]] = field(default_factory=dict)
+    sidecars: tuple[SidecarConfig, ...] = ()
 
     def options_for(self, name: str) -> dict[str, Any]:
         """The options a source or step is started with."""
@@ -238,6 +253,7 @@ def parse_fetcher_config(raw: dict[str, Any]) -> FetcherConfig:
         max_candidates=max_candidates,
         local_hosts=_local_hosts(network.get("local_hosts", [])),
         plugins=plugins,
+        sidecars=_sidecars(raw.get("sidecars", {})),
     )
 
 
@@ -276,6 +292,34 @@ def _plugin_tables(value: object, sources: tuple[str, ...], steps: tuple[str, ..
             raise ConfigError(f"plugins.{name} must be a table, [plugins.{name}]")
         out[name] = options
     return out
+
+
+def _sidecars(value: object) -> tuple[SidecarConfig, ...]:
+    if not isinstance(value, dict):
+        raise ConfigError("sidecars must be a table of tables, [sidecars.<name>]")
+    out: list[SidecarConfig] = []
+    for name, table in value.items():
+        where = f"[sidecars.{name}]"
+        if not NAME_RE.fullmatch(name):
+            raise ConfigError(f"{where}: {name!r} is not a valid name (lower-case letters, digits, . _ -)")
+        if not isinstance(table, dict):
+            raise ConfigError(f"sidecars.{name} must be a table, {where}")
+        unknown = sorted(set(table) - {"folder", "timeout_s"})
+        if unknown:
+            raise ConfigError(f"unknown setting {unknown[0]!r} in {where}; it takes folder, timeout_s")
+        folder = table.get("folder")
+        if not isinstance(folder, str) or not os.path.isabs(folder):
+            raise ConfigError(f"{where} needs folder, the absolute path of the folder it shares with the helper")
+        folder = os.path.normpath(folder)
+        if len(os.fsencode(os.path.join(folder, SIDECAR_SOCKET))) > MAX_SOCKET_PATH:
+            raise ConfigError(f"{where} folder is too long: with /{SIDECAR_SOCKET} it may have {MAX_SOCKET_PATH} bytes")
+        if any(folder == other.folder for other in out):
+            raise ConfigError(f"{where} folder is another sidecar's too; each needs its own")
+        timeout_s = table.get("timeout_s", SIDECAR_TIMEOUT_S)
+        if type(timeout_s) is not int or not 1 <= timeout_s <= MAX_SIDECAR_TIMEOUT_S:
+            raise ConfigError(f"{where} timeout_s must be a whole number from 1 to {MAX_SIDECAR_TIMEOUT_S}, not {timeout_s!r}")
+        out.append(SidecarConfig(name, folder, timeout_s))
+    return tuple(out)
 
 
 def _local_hosts(value: object) -> frozenset[tuple[str, str | None]]:

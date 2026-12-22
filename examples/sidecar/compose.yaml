@@ -1,0 +1,40 @@
+# The official helper, unchanged, and a sidecar that converts every file with ffmpeg. Set TASTR_URL to your Tastr site, then
+# `docker compose up -d --build` in this folder. Each of the two can be updated without the other.
+services:
+  sorceress:
+    image: ghcr.io/tastrhq/tastr-sorceress:latest
+    restart: unless-stopped
+    environment:
+      TASTR_URL: https://tastr.example.com  # your Tastr site (https only)
+      SORCERESS_NAME: Pi in the hall
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=3g,mode=1777  # twice the largest file: a step's new file is here beside the old one for a moment
+    volumes:
+      - sorceress-data:/data    # the helper's key; the sidecar doesn't get this
+      - ./config.toml:/data/config.toml:ro
+      - convert:/sidecars/convert
+
+  convert:
+    build: .
+    restart: unless-stopped
+    network_mode: none          # it only works on files, so it gets no network at all
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - convert:/sidecar        # the one folder the two share, and all that this container gets
+
+volumes:
+  sorceress-data:
+  # In memory, so audio never touches the disk; owned by the user both containers run as, closed to everyone else. It takes
+  # memory only while a file is in it. For a disk folder instead, see docs/sidecars.md.
+  convert:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=3g,uid=10001,gid=10001,mode=0700

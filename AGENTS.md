@@ -76,6 +76,15 @@ Always, for every source and step, built-in or not (`tastr_sorceress/pipeline.py
 - Plugins never get the key. Plugins are found only through the `tastr_sorceress.sources` and
   `tastr_sorceress.steps` entry points and loaded only when the config names them; a name that isn't installed
   stops the helper at start.
+- A sidecar (`sidecar.py`, `shared.py`, `events.py`) is a program outside the helper that offers steps over a Unix socket in a
+  folder the two share. docs/sidecars.md is the contract with programs other people write: add to it, never change what a
+  field means without a new version. A sidecar never gets the key, `TASTR_URL`, the job's id or another folder of the helper;
+  what it is told is put together field by field. To the pipeline its step is a step like any other, with every check there is.
+- Nothing in a shared folder is trusted, since the sidecar can write there: files go in and out only through `shared.py`
+  (open folder handles, no links followed, new files only, and everything after that uses the helper's own copy). Never open
+  a path in there directly.
+- The helper can't limit what a sidecar connects to. Say so wherever sidecars are described, and keep `network_mode: none`
+  in the example.
 - The package is standard library plus yt-dlp only; the image adds what yt-dlp itself needs (its default extras,
   curl_cffi for sites that need a browser's fingerprint, and Deno for YouTube). No new runtime dependencies without a good reason; add any with terms of their own to
   [NOTICE](NOTICE). Don't ship plugins for other download services in this repository; the example in `examples/`
