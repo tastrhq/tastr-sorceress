@@ -4,7 +4,8 @@ name: image
 # - on every push to main,
 # - weekly, to pick up base image and dependency fixes,
 # - daily, but only when PyPI has a yt-dlp the last image doesn't have
-#   (YouTube changes often and old yt-dlp versions stop working).
+#   (YouTube changes often and old yt-dlp versions stop working); also started by hand or from outside
+#   GitHub, which runs schedules late, with daily_only.
 #
 # Cooldown: a build takes nothing from PyPI that is younger than COOLDOWN_DAYS: the newest yt-dlp
 # uploaded before that cutoff, and its helper libraries as they were then. The build job writes
@@ -28,6 +29,12 @@ on:
         type: choice
         options: ["3", "2", "1", "0"]
         default: "3"
+      # The daily check, started from outside GitHub's schedule (which runs hours late): builds only when PyPI has a
+      # yt-dlp the last image doesn't have, like the 06:41 schedule.
+      daily_only:
+        description: Only the daily check (build only when PyPI has a newer yt-dlp)
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -57,7 +64,7 @@ jobs:
       - name: Pick the yt-dlp to build with, and whether to build
         id: check
         env:
-          DAILY_ONLY: ${{ github.event_name == 'schedule' && github.event.schedule == '41 6 * * *' }}
+          DAILY_ONLY: ${{ (github.event_name == 'schedule' && github.event.schedule == '41 6 * * *') || inputs.daily_only == true }}
           COOLDOWN_DAYS: ${{ inputs.cooldown_days || '3' }}
         run: |
           set -euo pipefail
