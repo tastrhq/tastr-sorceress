@@ -17,6 +17,10 @@ account on a Tastr site. The only interface to the site is the HTTP API in [docs
 
 - Open every pull request against `main`. Don't merge, tag, publish images by hand or change repository settings;
   say in the pull request what the owner needs to do.
+- A review that seems hung gets one nudge, then goes to the owner. Codex usually reviews within about 2 minutes. If
+  a review you are waiting on hasn't come 15 minutes after the push or the request, comment once on the pull request
+  to ask again (`@codex review` for Codex). If it still hasn't come 15 minutes after that, tell the owner which pull
+  request and reviewer it is, and don't ask the reviewer again.
 - Run the tests before pushing: `python -m pip install -e '.[test]'` then `python -m pytest -q`. Never skip, weaken
   or delete a test to get a green run.
 - Never commit secrets, keys, tokens or real people's emails. Tests use made-up keys and example.com addresses.
