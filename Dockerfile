@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # python:3.12-slim, pinned by digest (multi-arch index: linux/amd64, linux/arm64 and more).
 # Dependabot moves the digest (after a cooldown) so OS security fixes arrive.
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS runtime
 
 # The image workflow passes the yt-dlp version it locked, so the checks below can confirm the
 # image has it (empty skips that check). What gets installed is decided by image/requirements.lock.
