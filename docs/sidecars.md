@@ -100,7 +100,7 @@ What is different from a plugin inside the helper:
 ## What a sidecar can and can't do
 
 It never gets the helper's key, the address of your Tastr site, the job's id, or any other folder of the helper. It gets
-what is known about the song (title, artist, your search words, length, and the link if there is one), and a step also gets a
+what is known about the song (title, artist, your search words, length, links to skip and quality preference if set, and the link if there is one), and a step also gets a
 copy of the file.
 
 What it says is checked like a plugin's: a link must pass the allowlist before the sidecar is asked to fetch it, a file must be
@@ -153,15 +153,17 @@ What a source would fetch for a job, best first. It downloads nothing yet.
 
 ```
 > {"v": 1, "call": "candidates", "name": "my-source", "options": {}, "timeout_s": 300, "max_candidates": 3,
-   "job": {"search": true, "url": null, "hints": {"title": "Song", "artist": "Artist", "words": "extended mix", "duration_s": 213},
+   "job": {"search": true, "url": null, "hints": {"title": "Song", "artist": "Artist", "words": "extended mix",
+           "duration_s": 213, "exclude_urls": ["https://youtu.be/old12345678"], "prefer_quality": "lossless"},
            "limits": {"max_seconds": 10800, "max_bytes": 1073741824}, "allow_hosts": ["youtube.com"]}}
 < {"event": "candidate", "url": "https://www.youtube.com/watch?v=abc", "title": "Song", "duration": 214, "channel": "Artist",
    "source_data": {"rank": 1}}
 < {"event": "result"}
 ```
 
-- `job.search` true: look for the song in `job.hints`, any of which can be missing. False: `job.url` is the link to fetch, and
-  usually the one candidate.
+- `job.search` true: look for the song in `job.hints`, any of which can be missing (including `exclude_urls`, links
+  the search should skip, and `prefer_quality`, `"high"` or `"lossless"`, from helpers 0.13.0 and later). False:
+  `job.url` is the link to fetch, and usually the one candidate.
 - `job.allow_hosts` is the site's list of hosts a link may be on; `null` when the site sent none. The helper refuses any other
   link, and one that isn't https.
 - One `candidate` line for each find. `url` is where it would be fetched from. `title`, `duration` in seconds and `channel` are

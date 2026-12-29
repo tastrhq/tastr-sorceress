@@ -341,3 +341,102 @@ def test_a_failing_search_gives_nothing_and_does_not_raise(caplog):
 def test_allowed_for_needs_the_site_to_name_the_archive():
     assert archive.allowed_for(search_job(SITE)) and not archive.allowed_for(search_job(OLD_SITE))
     assert not archive.allowed_for(search_job(None))
+
+
+def test_excluded_archive_item_is_skipped_without_lookup():
+    docs = [
+        {"identifier": "lumen-park", "title": "Lumen Park", "creator": "Lumen", "length": "4:05"},
+        {"identifier": "lumen-park-flac", "title": "Lumen Park", "creator": "Lumen", "length": "4:05"},
+    ]
+    pages = {
+        "https://archive.org/details/lumen-park": page("lumen-park"),
+        "https://archive.org/details/lumen-park-flac": page("lumen-park-flac"),
+    }
+    for excluded in ("https://archive.org/details/lumen-park", "https://www.archive.org/details/lumen-park/?start=0"):
+        got = items(docs=docs, pages=pages, hints={**HINTS, "exclude_urls": [excluded]})
+        assert [c.url for c in got] == ["https://archive.org/details/lumen-park-flac"]
+        assert [u for u, _ in Ydl.seen] == ["https://archive.org/details/lumen-park-flac"]
+
+
+def test_lossless_prefer_quality_searches_archive_before_youtube(caplog):
+    caplog.set_level(logging.INFO)
+    a1, a2, a3 = A, "https://archive.org/details/lumen-park-2", "https://archive.org/details/lumen-park-3"
+    lossless_job = Job(id="j", url=None, search=True, limits=dict(LIMITS),
+                       hints={**HINTS, "prefer_quality": "lossless"}, allow_hosts=SITE)
+    # Archive first (capped at max_candidates - 1), then YouTube
+    f = Finder(a1, a2, a3)
+    assert offered(source(youtube("y1", "y2"), f, max_candidates=3), lossless_job) == [a1, a2, yt("y1"), yt("y2")]
+    assert "searching the Internet Archive before YouTube" in caplog.text
+
+    # When Archive yields nothing, YouTube still runs
+    assert offered(source(youtube("y1"), Finder(), max_candidates=3), lossless_job) == [yt("y1")]
+
+    # When prefer_quality is "high" (or absent), YouTube still comes before Archive
+    high_job = Job(id="j", url=None, search=True, limits=dict(LIMITS),
+                   hints={**HINTS, "prefer_quality": "high"}, allow_hosts=SITE)
+    assert offered(source(youtube("y1"), Finder(a1), max_candidates=3), high_job) == [yt("y1"), a1]
+
+    # When archive.org is not allowed on the job (or archive=False), YouTube runs alone
+    no_arch_job = Job(id="j", url=None, search=True, limits=dict(LIMITS),
+                      hints={**HINTS, "prefer_quality": "lossless"}, allow_hosts=OLD_SITE)
+    f2 = Finder(a1)
+    assert offered(source(youtube("y1", "y2"), f2, max_candidates=3), no_arch_job) == [yt("y1"), yt("y2")]
+    assert f2.calls == 0
+
+
+def test_lossless_pipeline_uses_archive_or_falls_back_to_youtube_and_passes_prefer_quality(tmp_path):
+    asked = []
+
+    def fetcher(url, limits, workdir, **kw):
+        asked.append((url, kw.get("prefer_quality")))
+        if url == A:
+            raise FetchFailed("unavailable", "archive item gone")
+        path = os.path.join(workdir, "audio.flac")
+        open(path, "wb").write(b"x" * 100)
+        return Fetched(path=path, ext="flac", info={"title": "Lumen Park", "webpage_url": url})
+
+    # Archive fails -> falls back to YouTube, passing prefer_quality="lossless"
+    lossless_job = Job(id="j", url=None, search=True, limits=dict(LIMITS),
+                       hints={**HINTS, "prefer_quality": "lossless"}, allow_hosts=SITE)
+    w1, w2, w3 = tmp_path / "w1", tmp_path / "w2", tmp_path / "w3"
+    for w in (w1, w2, w3):
+        w.mkdir()
+    s = youtube("y1", "y2")
+    src = YtDlpSource({}, fetcher=fetcher, search=s, archive_finder=Finder(A), max_candidates=3)
+    done = Pipeline(sources=[("yt-dlp", src)], max_candidates=3, search=s).run(lossless_job, str(w1))
+    assert asked == [(A, "lossless"), (yt("y1"), "lossless")]
+    assert done.info["webpage_url"] == yt("y1")
+
+    # Archive succeeds on first try -> YouTube is never searched
+    yt_calls = []
+
+    def tracking_yt(hints, limits, **kw):
+        yt_calls.append(hints)
+        yield Candidate(yt("y1"), title="y1")
+
+    def ok_fetcher(url, limits, workdir, **kw):
+        path = os.path.join(workdir, "audio.flac")
+        open(path, "wb").write(b"x" * 100)
+        return Fetched(path=path, ext="flac", info={"title": "Lumen Park", "webpage_url": url})
+
+    s2 = SongSearch(finder=tracking_yt)
+    src2 = YtDlpSource({}, fetcher=ok_fetcher, search=s2, archive_finder=Finder(A), max_candidates=3)
+    done2 = Pipeline(sources=[("yt-dlp", src2)], max_candidates=3, search=s2).run(lossless_job, str(w2))
+    assert done2.info["webpage_url"] == A and yt_calls == []
+
+    # Backward compatibility: fetcher without prefer_quality kwarg still works when hint is absent,
+    # and direct-link jobs are never blocked by exclude_urls.
+    seen_direct = []
+
+    def legacy_fetcher(url, limits, workdir, server_hosts=None, cache_dir=None):
+        seen_direct.append(url)
+        path = os.path.join(workdir, "audio.m4a")
+        open(path, "wb").write(b"x" * 100)
+        return Fetched(path=path, ext="m4a", info={"title": "Lumen Park", "webpage_url": url})
+
+    direct_url = "https://www.youtube.com/watch?v=abc12345678"
+    direct_job = Job(id="j", url=direct_url, search=False, limits=dict(LIMITS),
+                     hints={"title": "Lumen Park", "exclude_urls": [direct_url]}, allow_hosts=SITE)
+    src3 = YtDlpSource({}, fetcher=legacy_fetcher, search=youtube(), archive_finder=Finder(A))
+    done3 = Pipeline(sources=[("yt-dlp", src3)]).run(direct_job, str(w3))
+    assert seen_direct == [direct_url] and done3.info["webpage_url"] == direct_url

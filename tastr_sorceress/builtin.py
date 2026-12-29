@@ -57,18 +57,31 @@ class YtDlpSource:
         self.search = search or SongSearch(cache_dir)
 
     def candidates(self, job: Job, log: logging.Logger) -> Iterator[Candidate]:
-        """The job's link, or for a search job YouTube's results and then, when the site's list for the job names it
-        and `[yt-dlp] archive` isn't false, the Internet Archive's. With the Archive in play YouTube gives at most
-        `max_candidates - 1`, so a few YouTube results that fail can't use every try before it gets a turn."""
+        """The job's link, or for a search job YouTube's results and, when the site's list for the job names it and
+        `[yt-dlp] archive` isn't false, the Internet Archive's. Normally YouTube goes first and gives at most
+        `max_candidates - 1` results so the Archive gets a turn; when `prefer_quality` is `"lossless"`, the Archive
+        goes first (also at most `max_candidates - 1`) so YouTube still gets a turn if nothing from the Archive fits."""
         if not job.search:
             yield Candidate(url=job.url)
             return
         use_archive = self.archive and archive.allowed_for(job)
+        archive_first = use_archive and job.hints.get("prefer_quality") == "lossless"
         found = 0
         nothing: FetchFailed | None = None
+        hosts = list(job.allow_hosts) if job.allow_hosts is not None else None
+        limit = max(1, self.max_candidates - 1)
+        if archive_first:
+            log.info("Lossless quality preferred; searching the Internet Archive before YouTube")
+            archive_results = itertools.islice(
+                self.archive_finder(job.hints, dict(job.limits), server_hosts=hosts, cache_dir=self.cache_dir),
+                limit,
+            )
+            for candidate in archive_results:
+                found += 1
+                yield candidate
         results = self.search.results(job)
-        if use_archive:
-            results = itertools.islice(results, max(1, self.max_candidates - 1))  # stops without asking for one more
+        if use_archive and not archive_first:
+            results = itertools.islice(results, limit)  # stops without asking for one more
         try:
             for candidate in results:
                 found += 1
@@ -77,8 +90,7 @@ class YtDlpSource:
             if e.reason != "unavailable":  # a bot check and the like stop the job: the Archive would hit it too
                 raise
             nothing = e  # nothing fits on YouTube: the Archive may still have the song
-        if use_archive:
-            hosts = list(job.allow_hosts) if job.allow_hosts is not None else None
+        if use_archive and not archive_first:
             for candidate in self.archive_finder(job.hints, dict(job.limits), server_hosts=hosts,
                                                  cache_dir=self.cache_dir):
                 found += 1
@@ -103,6 +115,9 @@ class YtDlpSource:
         extra: dict[str, Any] = {}
         if self.prefer:
             extra["prefer"] = self.prefer
+        prefer_quality = job.hints.get("prefer_quality")
+        if prefer_quality:
+            extra["prefer_quality"] = prefer_quality
         if self.soundcloud is not None and is_soundcloud(url):
             extra["soundcloud_auth"] = self.soundcloud
             if self.allow_other_ext:

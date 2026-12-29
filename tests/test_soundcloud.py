@@ -779,3 +779,16 @@ def test_soundcloud_extractor_cached_auth_cleared_between_fetches(tmp_path):
     assert "Authorization" not in SoundcloudBaseIE._HEADERS
     assert seen_before == [{}, {}]
     assert seen_passwords == ["first-tok", "second-tok"]
+
+
+def test_soundcloud_auth_composes_with_prefer_quality_lossless(tmp_path):
+    opts = ydl_options(
+        str(tmp_path), None, 1000, lambda d: None,
+        prefer="m4a", prefer_quality="lossless",
+        url="https://soundcloud.com/a/b",
+        soundcloud_auth=SoundCloudAuth(oauth_token=FAKE_TOKEN),
+    )
+    assert opts["username"] == "oauth"
+    assert opts["format"].startswith("download[ext=flac]/download[ext=wav]/")
+    assert "bestaudio[ext=flac][format_id!=download]" in opts["format"]
+    assert "bestaudio[ext=m4a]" not in opts["format"]

@@ -42,7 +42,7 @@ import logging
 import math
 import re
 from typing import Any, Callable, Iterable, Iterator
-from urllib.parse import quote_plus
+from urllib.parse import parse_qs, quote_plus, urlsplit
 
 from .fetch import _YdlLogger, clean_detail, map_error, public_addresses_only, url_allowed
 from .plugins import Candidate, FetchFailed, Job
@@ -77,6 +77,51 @@ def clock(seconds: float | None) -> str:
 
 
 _MUSIC_WATCH = re.compile(r"https://music\.youtube\.com/watch\?v=([A-Za-z0-9_-]+)(?:&.*)?")
+_YT_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+_ARCHIVE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def upload_key(url: str) -> str:
+    """Canonical identity for an upload link, so variant URLs for the same upload match.
+    Returns '' when `url` isn't a valid https link or lacks a canonical upload identity."""
+    if not isinstance(url, str):
+        return ""
+    text = url.strip()
+    if not text:
+        return ""
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return ""
+    if parts.scheme.lower() != "https" or not parts.hostname:
+        return ""
+    host = parts.hostname.lower().rstrip(".")
+    segments = [s for s in parts.path.split("/") if s]
+    if host == "youtu.be" or host.endswith(".youtu.be"):
+        if segments and _YT_ID.fullmatch(segments[0]):
+            return f"youtube:{segments[0]}"
+        return ""
+    if host == "youtube.com" or host.endswith(".youtube.com"):
+        v = parse_qs(parts.query).get("v", [None])[0]
+        if isinstance(v, str) and _YT_ID.fullmatch(v):
+            return f"youtube:{v}"
+        if len(segments) >= 2 and segments[0] in ("shorts", "embed", "live", "v") and _YT_ID.fullmatch(segments[1]):
+            return f"youtube:{segments[1]}"
+        if segments and segments[0] == "watch":
+            return ""
+        return f"https://{host}{parts.path.rstrip('/')}"
+    if host in ("archive.org", "www.archive.org"):
+        if len(segments) >= 2 and segments[0] == "details" and _ARCHIVE_ID.fullmatch(segments[1]):
+            return f"archive.org:{segments[1]}"
+    return f"https://{host}{parts.path.rstrip('/')}"
+
+
+def excluded_keys(hints: dict[str, Any]) -> set[str]:
+    """Canonical upload keys for the links in `hints["exclude_urls"]`."""
+    raw = hints.get("exclude_urls")
+    if not isinstance(raw, (list, tuple)):
+        return set()
+    return {key for url in raw if isinstance(url, str) and (key := upload_key(url))}
 
 
 def _link(entry: dict[str, Any]) -> str | None:
@@ -96,26 +141,35 @@ def _words(text: object) -> set[str]:
     return {w.casefold() for w in _WORD.findall(str(text or ""))}
 
 
+def _skip_reason(entry: dict[str, Any], link: str | None, hints: dict[str, Any], limits: dict[str, int],
+                 server_hosts: Iterable[str] | None, excluded: set[str]) -> str | None:
+    if link is None or not url_allowed(link, server_hosts):
+        return "not on the allowlist"
+    if entry.get("live_status") in ("is_live", "is_upcoming") or entry.get("is_live"):
+        return "live"
+    length = entry.get("duration")
+    if isinstance(length, (int, float)) and length > limits["max_seconds"]:
+        return "longer than the limit"
+    if version := other_version(entry, hints):
+        return f"another version ({version})"
+    if excluded and upload_key(link) in excluded:
+        return "excluded by job hints"
+    return None
+
+
 def _screen(entries: list[Any], hints: dict[str, Any], limits: dict[str, int], server_hosts: Iterable[str] | None,
             label: str = "Result") -> list[tuple[str, dict[str, Any]]]:
-    """Log every result and return those that pass the allowlist, aren't live, too long or another version."""
+    """Log every result and return those that pass the allowlist, aren't live, too long, another version or excluded."""
+    excluded = excluded_keys(hints)
     usable: list[tuple[str, dict[str, Any]]] = []
     for n, entry in enumerate(entries, 1):
         if not isinstance(entry, dict):
             continue
         link, title, length = _link(entry), entry.get("title"), entry.get("duration")
-        why = None
-        if link is None or not url_allowed(link, server_hosts):
-            why = "not on the allowlist"
-        elif entry.get("live_status") in ("is_live", "is_upcoming") or entry.get("is_live"):
-            why = "live"
-        elif isinstance(length, (int, float)) and length > limits["max_seconds"]:
-            why = "longer than the limit"
-        elif other_version(entry, hints):
-            why = f"another version ({other_version(entry, hints)})"
+        why = _skip_reason(entry, link, hints, limits, server_hosts, excluded)
         log.info("%s %d: %s (%s) by %s, %s%s", label, n, title or "?", clock(length),
                  entry.get("channel") or entry.get("uploader") or "?", link or "no link", f": skipped, {why}" if why else "")
-        if why is None:
+        if why is None and link is not None:
             usable.append((link, entry))
     return usable
 
@@ -128,6 +182,12 @@ def _video_order(entries: Iterable[dict[str, Any]], hints: dict[str, Any], limit
     entries = list(entries)
     usable = _screen(entries, hints, limits, server_hosts)
     if not usable:
+        excluded = excluded_keys(hints)
+        if excluded and any(
+            _skip_reason(e, _link(e), hints, limits, server_hosts, excluded) == "excluded by job hints"
+            for e in entries if isinstance(e, dict)
+        ):
+            raise FetchFailed("unavailable", "the search found only already-excluded sources; try adding words or a link")
         versions = sorted({v for v in (other_version(e, hints) for e in entries if isinstance(e, dict)) if v})
         raise FetchFailed("unavailable", "the search found only other versions of the song (" + ", ".join(versions)
                           + "); add words such as \"live\", or a link" if versions
@@ -347,6 +407,12 @@ def choose(songs: list[Any], videos: list[Any], hints: dict[str, Any], limits: d
         left = _video_order(videos, hints, limits, server_hosts)
     except FetchFailed:
         if song is None:
+            excluded = excluded_keys(hints)
+            if excluded and not videos and any(
+                _skip_reason(s, _link(s), hints, limits, server_hosts, excluded) == "excluded by job hints"
+                for s in songs if isinstance(s, dict)
+            ):
+                raise FetchFailed("unavailable", "the search found only already-excluded sources; try adding words or a link") from None
             raise
         left = []
     while song or left:

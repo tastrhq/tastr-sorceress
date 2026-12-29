@@ -1,4 +1,4 @@
-# tastr-sorceress API contract, v1 (2026-11-25; job log and search jobs 2026-11-26; body sizes 2026-12-03; the app on the same machine 2026-12-07; warnings 2026-12-20; page facts and song names 2026-12-21)
+# tastr-sorceress API contract, v1 (2026-11-25; job log and search jobs 2026-11-26; body sizes 2026-12-03; the app on the same machine 2026-12-07; warnings 2026-12-20; page facts and song names 2026-12-21; upgrade hints 2026-12-29)
 
 The HTTP contract between a Tastr site and this helper. The site implements the same contract, so change it only
 together with the site.
@@ -48,14 +48,22 @@ can remove one, which revokes its key at once. The site's admin decides who may 
   minutes, before asking again; a 204 without it after less than a second waits 5 s. While the site restarts it may
   answer 503 with `Retry-After`; the helper waits that long and asks again.
   ```
-  {"job_id": "...", "url": "https://www.youtube.com/watch?v=...", "search": false, "purpose": "moment|track|capture",
+  {"job_id": "...", "url": "https://www.youtube.com/watch?v=...", "search": false, "purpose": "moment|track|capture|upgrade",
    "lease_s": 900, "limits": {"max_seconds": 10800, "max_bytes": 1073741824, "part_bytes": 33554432},
    "allow_hosts": ["youtube.com", ...],
-   "hints": {"title": "...", "artist": "...", "words": "...", "duration_s": 213}}
+   "hints": {"title": "...", "artist": "...", "words": "...", "duration_s": 213,
+             "exclude_urls": ["https://..."], "prefer_quality": "high|lossless"}}
   ```
   `hints` is optional, and so is each field in it: what the site knows about the track (the person's own title,
   artist and extra search `words` over a capture's), for helpers set up to search for a song (in a library or
-  another service) instead of fetching the link. The link is still the job and passes the allowlist first either way.
+  another service) instead of fetching the link. From 0.13.0 two more optional hints are defined: `exclude_urls`
+  (a list of up to 20 printable `https://` links, at most 2048 characters each, that a search should skip — such as
+  the upload the track already came from, matched by upload identity so variant URLs for the same upload are skipped)
+  and `prefer_quality` (`"high"` or `"lossless"`, asking sources to prefer higher-quality or lossless audio; when
+  `"lossless"` is set, the built-in `yt-dlp` source searches the Internet Archive before YouTube when `archive.org` is
+  allowed, and prefers FLAC or WAV over lossy streams). Older helpers ignore both fields, and older sites omit them.
+  The link is still the job and passes the allowlist first either way; a direct-link job (`"search": false`) is not
+  blocked by `exclude_urls`.
   A **search job** has `"url": null` and `"search": true`: the site has no link, and the helper finds one by
   searching YouTube for `hints` (title required), preferring the result closest to `duration_s`; the link it picks
   then passes the allowlist like any other, and `done`'s `info.webpage_url` must be that link. The site gives search

@@ -8,7 +8,8 @@ import pytest
 from tastr_sorceress.fetch import fetch
 from tastr_sorceress.keystore import KeyStore
 from tastr_sorceress.plugins import FetchFailed, clean_hints
-from tastr_sorceress.search import _link, VIDEO_LEAD, find_song, other_version, pick, query_for, score
+from tastr_sorceress.search import (_link, VIDEO_LEAD, excluded_keys, find_song, find_songs, other_version, pick,
+                                    query_for, score, upload_key)
 
 LIMITS = {"max_seconds": 10800, "max_bytes": 1 << 30, "part_bytes": 5 << 20}
 
@@ -99,6 +100,85 @@ def test_the_query_and_hints():
     assert query_for({"title": "Lumen Park", "artist": "Lumen", "words": "radio edit"}) == "Lumen Lumen Park radio edit"
     assert clean_hints({"title": " x ", "words": "live\x00", "note": "never", "duration_s": 3}) == \
         {"title": "x", "words": "live", "duration_s": 3}
+
+
+@pytest.mark.parametrize(
+    "url,want",
+    [
+        ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube:dQw4w9WgXcQ"),
+        ("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42&si=xyz", "youtube:dQw4w9WgXcQ"),
+        ("https://music.youtube.com/watch?v=dQw4w9WgXcQ&feature=share", "youtube:dQw4w9WgXcQ"),
+        ("https://m.youtube.com/watch?v=dQw4w9WgXcQ", "youtube:dQw4w9WgXcQ"),
+        ("https://youtu.be/dQw4w9WgXcQ?si=abc", "youtube:dQw4w9WgXcQ"),
+        ("https://www.youtube.com/shorts/dQw4w9WgXcQ", "youtube:dQw4w9WgXcQ"),
+        ("https://www.youtube.com/embed/dQw4w9WgXcQ?rel=0", "youtube:dQw4w9WgXcQ"),
+        ("https://www.youtube.com/live/dQw4w9WgXcQ", "youtube:dQw4w9WgXcQ"),
+        ("https://www.youtube.com/v/dQw4w9WgXcQ", "youtube:dQw4w9WgXcQ"),
+        ("https://WWW.YouTube.com./watch?v=dQw4w9WgXcQ#t=5", "youtube:dQw4w9WgXcQ"),
+        ("https://www.youtube.com/watch?list=PL123", ""),
+        ("https://www.youtube.com/watch?v=short", ""),
+        ("https://youtu.be/notvalid", ""),
+        ("https://archive.org/details/lumen-park", "archive.org:lumen-park"),
+        ("https://www.archive.org/details/lumen-park/?start=0", "archive.org:lumen-park"),
+        ("https://archive.org/details/lumen-park/01.flac", "archive.org:lumen-park"),
+        ("https://SoundCloud.com/lumen/lumen-park/?si=abc#t=10", "https://soundcloud.com/lumen/lumen-park"),
+        ("https://lumen.bandcamp.com/track/lumen-park?from=search", "https://lumen.bandcamp.com/track/lumen-park"),
+        ("https://www.mixcloud.com/dj/set/", "https://www.mixcloud.com/dj/set"),
+        ("http://www.youtube.com/watch?v=dQw4w9WgXcQ", ""),
+        ("not-a-url", ""),
+    ],
+)
+def test_upload_key_normalizes_variants(url, want):
+    assert upload_key(url) == want
+
+
+def test_exclude_urls_skips_matching_variants_and_songs_without_lookup(caplog):
+    caplog.set_level(logging.INFO)
+    vid1, vid2 = "vid00000001", "vid00000002"
+    entries = [entry(vid1, "Lumen Park", 245, channel="Lumen - Topic"),
+               entry(vid2, "Lumen Park", 246, channel="Lumen")]
+    for excluded in (
+        f"https://www.youtube.com/watch?v={vid1}&t=10",
+        f"https://youtu.be/{vid1}?si=track",
+        f"https://music.youtube.com/watch?v={vid1}",
+        f"https://www.youtube.com/shorts/{vid1}",
+    ):
+        hints = {"title": "Lumen Park", "artist": "Lumen", "duration_s": 245, "exclude_urls": [excluded]}
+        assert pick(entries, hints, LIMITS, None)[0] == f"https://www.youtube.com/watch?v={vid2}"
+    assert "skipped, excluded by job hints" in caplog.text
+
+    # Non-YouTube URLs match across query/fragment/trailing slash
+    sc1 = {"title": "Lumen Park", "duration": 245, "url": "https://soundcloud.com/lumen/lumen-park?in=set"}
+    sc2 = {"title": "Lumen Park", "duration": 246, "url": "https://soundcloud.com/lumen/lumen-park-master"}
+    hints = {"title": "Lumen Park", "duration_s": 245, "exclude_urls": ["https://SoundCloud.com/lumen/lumen-park/#t=1"]}
+    assert pick([sc1, sc2], hints, LIMITS, None)[0] == sc2["url"]
+
+    # Excluded YouTube Music song is skipped before spending a lookup, and the next song wins
+    s1, s2 = "sng00000001", "sng00000002"
+    cls = ydl([song(s1, "Lumen Park"), song(s2, "Lumen Park")], [entry(vid1, "Lumen Park", 245)],
+              {murl(s1): page(s1), murl(s2): page(s2)})
+    hints = {**HINTS, "exclude_urls": [f"https://youtu.be/{s1}", f"https://www.youtube.com/watch?v={vid1}"]}
+    assert [c.url for c in find_songs(hints, LIMITS, ydl_class=cls)] == [murl(s2)]
+    assert murl(s1) not in cls.seen  # never looked up
+
+
+def test_all_excluded_raises_clear_error_instead_of_blaming_other_versions():
+    vid1 = "vid00000001"
+    hints = {"title": "Lumen Park", "artist": "Lumen", "duration_s": 245,
+             "exclude_urls": [f"https://youtu.be/{vid1}"]}
+    entries = [entry(vid1, "Lumen Park", 245), entry("vid00000002", "Lumen Park (Live)", 245)]
+    with pytest.raises(FetchFailed) as e:
+        pick(entries, hints, LIMITS, None)
+    assert e.value.reason == "unavailable"
+    assert e.value.detail == "the search found only already-excluded sources; try adding words or a link"
+
+    # Also when only YouTube Music songs matched and were all excluded (no video results)
+    cls = ydl([song(vid1, "Lumen Park")], [], {murl(vid1): page(vid1)})
+    with pytest.raises(FetchFailed) as e:
+        find_song(hints, LIMITS, ydl_class=cls)
+    assert e.value.reason == "unavailable"
+    assert e.value.detail == "the search found only already-excluded sources; try adding words or a link"
+    assert excluded_keys({"exclude_urls": [f"https://youtu.be/{vid1}"]}) == {f"youtube:{vid1}"}
 
 
 def test_find_song_searches_youtube_only():

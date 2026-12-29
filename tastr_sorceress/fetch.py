@@ -420,13 +420,15 @@ def impersonate_for(url: str) -> str | None:
 
 
 FORMATS = {None: "bestaudio/best", "m4a": "bestaudio[ext=m4a]/bestaudio/best"}  # [yt-dlp] prefer -> yt-dlp format
+LOSSLESS_FORMAT = "bestaudio[ext=flac]/bestaudio[ext=wav]/bestaudio/best"
 
 
-def soundcloud_format(prefer: str | None = None, *, allow_other_ext: bool = False) -> str:
+def soundcloud_format(prefer: str | None = None, *, allow_other_ext: bool = False,
+                      prefer_quality: str | None = None) -> str:
     """Format selector for SoundCloud links when a login is configured: prefer the artist's original `download`
     format when available (and of a type the site takes, unless a step may convert it), falling back to the normal
     streaming choice without picking an unsupported `download` format."""
-    base = FORMATS[prefer]
+    base = LOSSLESS_FORMAT if prefer_quality == "lossless" else FORMATS[prefer]
     if allow_other_ext:
         return f"download/{base}"
     supported = "/".join(f"download[ext={ext}]" for ext in _SOUNDCLOUD_SITE_EXTS)
@@ -435,24 +437,25 @@ def soundcloud_format(prefer: str | None = None, *, allow_other_ext: bool = Fals
 
 
 def ydl_options(workdir: str, cache_dir: str | None, max_bytes: int, hook, impersonate: str | None = None,
-                prefer: str | None = None, extractors: list[str] | None = None, *, url: str | None = None,
+                prefer: str | None = None, extractors: list[str] | None = None,
+                prefer_quality: str | None = None, *, url: str | None = None,
                 soundcloud_auth: SoundCloudAuth | None = None, allow_other_ext: bool = False) -> dict[str, Any]:
     redact: list[str] = []
     sc_extra: dict[str, Any] = {}
-    fmt = FORMATS[prefer]
+    fmt = LOSSLESS_FORMAT if prefer_quality == "lossless" else FORMATS[prefer]
     if soundcloud_auth is not None and url is not None and is_soundcloud(url):
         if soundcloud_auth.cookies is not None:
             cookie_stream = load_soundcloud_cookies(soundcloud_auth.cookies)
             sc_extra["cookiefile"] = cookie_stream
             redact.extend(_extract_soundcloud_cookie_secrets(cookie_stream))
-            fmt = soundcloud_format(prefer, allow_other_ext=allow_other_ext)
+            fmt = soundcloud_format(prefer, allow_other_ext=allow_other_ext, prefer_quality=prefer_quality)
         else:
             token = read_soundcloud_token(soundcloud_auth)
             if token:
                 sc_extra["username"] = "oauth"
                 sc_extra["password"] = token
                 redact.append(token)
-                fmt = soundcloud_format(prefer, allow_other_ext=allow_other_ext)
+                fmt = soundcloud_format(prefer, allow_other_ext=allow_other_ext, prefer_quality=prefer_quality)
     options = _base_options(workdir, cache_dir, max_bytes, hook, extractors, logger=_YdlLogger(redact=redact))
     options["format"] = fmt
     options.update(sc_extra)
@@ -592,6 +595,7 @@ def fetch(
     cache_dir: str | None = None,
     ydl_class=None,
     prefer: str | None = None,
+    prefer_quality: str | None = None,
     soundcloud_auth: SoundCloudAuth | None = None,
     allow_other_ext: bool = False,
 ) -> Fetched:
@@ -627,7 +631,7 @@ def fetch(
     try:
         options = ydl_options(
             workdir, cache_dir, max_bytes, hook, impersonate_for(url), prefer, extractors_for(url),
-            url=url, soundcloud_auth=sc_auth, allow_other_ext=allow_other_ext,
+            prefer_quality=prefer_quality, url=url, soundcloud_auth=sc_auth, allow_other_ext=allow_other_ext,
         )
     except ConfigError as e:
         raise FetchFailed("error", str(e)) from None
