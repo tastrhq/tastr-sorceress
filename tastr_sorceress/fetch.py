@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import ipaddress
 import logging
 import os
 import re
 import socket
+import stat
 import threading
 import time
 from typing import Any, Iterable
 from urllib.parse import urlsplit
 
 from . import curlguard
+from .config import ConfigError, SoundCloudAuth, is_valid_oauth_token
 from .plugins import Fetched, FetchFailed  # defined with the plugin interface; still importable from here
 
 os.environ.setdefault("YTDLP_NO_PLUGINS", "1")  # no yt-dlp plugins from the home folder or the working directory
@@ -49,6 +52,17 @@ def extractors_for(url: str) -> list[str]:
     return list(EXTRACTORS)
 
 
+# The file types the site takes (docs/api.md).
+SITE_EXTS = ("webm", "m4a", "mp4", "opus", "ogg", "mp3", "aac", "flac", "wav")
+# SoundCloud original downloads in order of preference when no step can convert another type (such as .aiff).
+_SOUNDCLOUD_SITE_EXTS = ("flac", "wav", "m4a", "mp3", "opus", "ogg", "aac", "mp4", "webm")
+
+MAX_COOKIES_BYTES = 1 << 20  # 1 MiB
+MAX_TOKEN_FILE_BYTES = 16 * 1024  # 16 KiB
+_HTTPONLY_PREFIX = "#HttpOnly_"
+_NETSCAPE_HEADER = re.compile(r"#( Netscape)? HTTP Cookie File")
+_ORIGINAL_REGISTERED_ONLY = "original download format is only available for registered users"
+
 DEFAULT_LIMITS = {"max_seconds": 10800, "max_bytes": 1 << 30, "part_bytes": 32 << 20}
 
 INFO_FIELDS = ("id", "extractor", "title", "duration", "uploader", "artist", "webpage_url", "upload_date")
@@ -69,6 +83,122 @@ def _match(host: str, entries: Iterable[str]) -> bool:
         if entry and (host == entry or host.endswith("." + entry)):
             return True
     return False
+
+
+def is_soundcloud(url: str) -> bool:
+    """Whether `url` is on soundcloud.com (or a subdomain of it)."""
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    return bool(host) and _match(host, ["soundcloud.com"])
+
+
+def load_soundcloud_cookies(path: str) -> io.StringIO:
+    """Read a Netscape cookies.txt file into memory, keeping only comments/headers and cookies for soundcloud.com
+    (and its subdomains). Returning a StringIO also ensures yt-dlp's save_cookies() never writes back to disk."""
+    try:
+        st = os.stat(path)
+    except OSError as e:
+        raise ConfigError(f"[soundcloud] cookies file {path} can't be read: {e}") from None
+    if not stat.S_ISREG(st.st_mode):
+        raise ConfigError(f"[soundcloud] cookies file {path} is not a regular file")
+    if st.st_size > MAX_COOKIES_BYTES:
+        raise ConfigError(f"[soundcloud] cookies file {path} is larger than 1 MiB")
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(MAX_COOKIES_BYTES + 1)
+    except OSError as e:
+        raise ConfigError(f"[soundcloud] cookies file {path} can't be read: {e}") from None
+    if len(raw) > MAX_COOKIES_BYTES:
+        raise ConfigError(f"[soundcloud] cookies file {path} is larger than 1 MiB")
+    text = raw.decode("utf-8", "replace").lstrip("\ufeff")
+    if text.lstrip().startswith(("{", "[")):
+        raise ConfigError(f"[soundcloud] cookies file {path} looks like JSON; export it in Netscape cookies.txt format")
+    lines = text.splitlines()
+    if not lines or not _NETSCAPE_HEADER.match(lines[0]):
+        raise ConfigError(f"[soundcloud] cookies file {path} does not look like a Netscape cookies.txt file")
+    kept: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            kept.append("")
+            continue
+        if line.startswith(_HTTPONLY_PREFIX):
+            body = line[len(_HTTPONLY_PREFIX):]
+        elif stripped.lower().startswith(_HTTPONLY_PREFIX.lower()):
+            body = stripped[len(_HTTPONLY_PREFIX):]
+        elif stripped.startswith("#"):
+            kept.append(line)
+            continue
+        else:
+            body = line
+        parts = body.split("\t")
+        if len(parts) < 7:
+            continue
+        domain = parts[0].strip().lower().lstrip(".").rstrip(".")
+        if domain and _match(domain, ["soundcloud.com"]):
+            kept.append(line)
+    return io.StringIO("\n".join(kept) + "\n")
+
+
+def read_soundcloud_token(auth: SoundCloudAuth) -> str | None:
+    """Return the SoundCloud OAuth token from `auth`, reading `oauth_token_file` if configured."""
+    if auth.oauth_token is not None:
+        return auth.oauth_token
+    if auth.oauth_token_file is None:
+        return None
+    path = auth.oauth_token_file
+    try:
+        st = os.stat(path)
+    except OSError as e:
+        raise ConfigError(f"[soundcloud] oauth_token_file {path} can't be read: {e}") from None
+    if not stat.S_ISREG(st.st_mode):
+        raise ConfigError(f"[soundcloud] oauth_token_file {path} is not a regular file")
+    if st.st_size > MAX_TOKEN_FILE_BYTES:
+        raise ConfigError(f"[soundcloud] oauth_token_file {path} is larger than {MAX_TOKEN_FILE_BYTES // 1024} KiB")
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(MAX_TOKEN_FILE_BYTES + 1)
+    except OSError as e:
+        raise ConfigError(f"[soundcloud] oauth_token_file {path} can't be read: {e}") from None
+    if len(raw) > MAX_TOKEN_FILE_BYTES:
+        raise ConfigError(f"[soundcloud] oauth_token_file {path} is larger than {MAX_TOKEN_FILE_BYTES // 1024} KiB")
+    token = raw.decode("utf-8", "replace").lstrip("\ufeff").strip()
+    if not is_valid_oauth_token(token):
+        raise ConfigError(f"[soundcloud] oauth_token_file {path} must hold a single token with no whitespace")
+    return token
+
+
+def check_soundcloud_auth(auth: SoundCloudAuth) -> None:
+    """Check at startup that any file named in [soundcloud] exists, is readable and has the expected format."""
+    if auth.cookies is not None:
+        load_soundcloud_cookies(auth.cookies)
+    elif auth.oauth_token_file is not None:
+        read_soundcloud_token(auth)
+    elif auth.oauth_token is not None:
+        if not is_valid_oauth_token(auth.oauth_token):
+            raise ConfigError("[soundcloud] oauth_token must be a non-empty token with no whitespace")
+
+
+def _extract_soundcloud_cookie_secrets(cookies_stream: io.StringIO) -> tuple[str, ...]:
+    """Pull out non-trivial oauth_token cookie values so yt-dlp logs can never leak them."""
+    secrets: list[str] = []
+    for line in cookies_stream.getvalue().splitlines():
+        if line.startswith(_HTTPONLY_PREFIX):
+            body = line[len(_HTTPONLY_PREFIX):]
+        elif line.startswith("#") or not line.strip():
+            continue
+        else:
+            body = line
+        parts = body.split("\t")
+        if len(parts) >= 7 and parts[5] == "oauth_token" and len(parts[6]) >= 4:
+            secrets.append(parts[6])
+    return tuple(secrets)
+
+
+def _redact(text: str, secrets: Iterable[str]) -> str:
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "***")
+    return text
 
 
 def url_allowed(url: object, server_hosts: Iterable[str] | None = None) -> bool:
@@ -209,8 +339,8 @@ def map_error(message: str) -> str:
     return "error"
 
 
-def clean_detail(message: str) -> str:
-    text = _ANSI.sub("", message).strip()
+def clean_detail(message: str, *, redact: Iterable[str] = ()) -> str:
+    text = _redact(_ANSI.sub("", message), redact).strip()
     if text.startswith("ERROR: "):
         text = text[7:]
     return text[:500]
@@ -232,18 +362,28 @@ def _too_big_class():
 
 
 class _YdlLogger:
+    def __init__(self, *, redact: Iterable[str] = ()):
+        self._redact = tuple(s for s in redact if s)
+        self.saw_original_login_warning = False
+
+    def _clean(self, msg: str) -> str:
+        return _redact(_ANSI.sub("", str(msg)), self._redact)
+
     def debug(self, msg: str) -> None:
         if not msg.startswith("[debug] "):
-            log.debug("yt-dlp: %s", msg)
+            log.debug("yt-dlp: %s", self._clean(msg))
 
     def info(self, msg: str) -> None:
-        log.debug("yt-dlp: %s", msg)
+        log.debug("yt-dlp: %s", self._clean(msg))
 
     def warning(self, msg: str) -> None:
-        log.info("yt-dlp warning: %s", _ANSI.sub("", msg))
+        text = self._clean(msg)
+        if _ORIGINAL_REGISTERED_ONLY in text.lower():
+            self.saw_original_login_warning = True
+        log.info("yt-dlp warning: %s", text)
 
     def error(self, msg: str) -> None:
-        log.info("yt-dlp error: %s", _ANSI.sub("", msg))
+        log.info("yt-dlp error: %s", self._clean(msg))
 
 
 # Sites whose pages only answer a particular browser's fingerprint: every request for a link on one of them imitates
@@ -264,10 +404,40 @@ def impersonate_for(url: str) -> str | None:
 FORMATS = {None: "bestaudio/best", "m4a": "bestaudio[ext=m4a]/bestaudio/best"}  # [yt-dlp] prefer -> yt-dlp format
 
 
+def soundcloud_format(prefer: str | None = None, *, allow_other_ext: bool = False) -> str:
+    """Format selector for SoundCloud links when a login is configured: prefer the artist's original `download`
+    format when available (and of a type the site takes, unless a step may convert it), falling back to the normal
+    streaming choice without picking an unsupported `download` format."""
+    base = FORMATS[prefer]
+    if allow_other_ext:
+        return f"download/{base}"
+    supported = "/".join(f"download[ext={ext}]" for ext in _SOUNDCLOUD_SITE_EXTS)
+    fallback = "/".join(f"{part}[format_id!=download]" for part in base.split("/"))
+    return f"{supported}/{fallback}"
+
+
 def ydl_options(workdir: str, cache_dir: str | None, max_bytes: int, hook, impersonate: str | None = None,
-                prefer: str | None = None, extractors: list[str] | None = None) -> dict[str, Any]:
-    options = _base_options(workdir, cache_dir, max_bytes, hook, extractors)
-    options["format"] = FORMATS[prefer]
+                prefer: str | None = None, extractors: list[str] | None = None, *, url: str | None = None,
+                soundcloud_auth: SoundCloudAuth | None = None, allow_other_ext: bool = False) -> dict[str, Any]:
+    redact: list[str] = []
+    sc_extra: dict[str, Any] = {}
+    fmt = FORMATS[prefer]
+    if soundcloud_auth is not None and url is not None and is_soundcloud(url):
+        if soundcloud_auth.cookies is not None:
+            cookie_stream = load_soundcloud_cookies(soundcloud_auth.cookies)
+            sc_extra["cookiefile"] = cookie_stream
+            redact.extend(_extract_soundcloud_cookie_secrets(cookie_stream))
+            fmt = soundcloud_format(prefer, allow_other_ext=allow_other_ext)
+        else:
+            token = read_soundcloud_token(soundcloud_auth)
+            if token:
+                sc_extra["username"] = "oauth"
+                sc_extra["password"] = token
+                redact.append(token)
+                fmt = soundcloud_format(prefer, allow_other_ext=allow_other_ext)
+    options = _base_options(workdir, cache_dir, max_bytes, hook, extractors, logger=_YdlLogger(redact=redact))
+    options["format"] = fmt
+    options.update(sc_extra)
     if impersonate:
         from yt_dlp.networking.impersonate import ImpersonateTarget
 
@@ -276,7 +446,7 @@ def ydl_options(workdir: str, cache_dir: str | None, max_bytes: int, hook, imper
 
 
 def _base_options(workdir: str, cache_dir: str | None, max_bytes: int, hook,
-                  extractors: list[str] | None = None) -> dict[str, Any]:
+                  extractors: list[str] | None = None, logger: _YdlLogger | None = None) -> dict[str, Any]:
     return {
         "format": "bestaudio/best",
         "noplaylist": True,
@@ -298,7 +468,7 @@ def _base_options(workdir: str, cache_dir: str | None, max_bytes: int, hook,
         "cachedir": cache_dir or False,
         "quiet": True,
         "noprogress": True,
-        "logger": _YdlLogger(),
+        "logger": logger or _YdlLogger(),
     }
 
 
@@ -372,6 +542,17 @@ def pick_info(info: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _download_format(info: dict[str, Any]) -> dict[str, Any] | None:
+    if info.get("format_id") == "download":
+        return info
+    req = info.get("requested_formats")
+    if isinstance(req, list):
+        for fmt in req:
+            if isinstance(fmt, dict) and fmt.get("format_id") == "download":
+                return fmt
+    return None
+
+
 def fetch(
     url: str,
     limits: dict[str, int],
@@ -381,6 +562,8 @@ def fetch(
     cache_dir: str | None = None,
     ydl_class=None,
     prefer: str | None = None,
+    soundcloud_auth: SoundCloudAuth | None = None,
+    allow_other_ext: bool = False,
 ) -> Fetched:
     """Fetch the audio of one link into `workdir`. Raises FetchFailed with a reason."""
     if not url_allowed(url, server_hosts):
@@ -409,21 +592,40 @@ def fetch(
                 log.info("Downloaded %d%% (%.1f of %.1f MB%s)", quarter * 25, got / 1e6, total / 1e6,
                          f", {speed / 1e6:.1f} MB/s" if isinstance(speed, (int, float)) and speed else "")
 
-    options = ydl_options(workdir, cache_dir, max_bytes, hook, impersonate_for(url), prefer, extractors_for(url))
+    on_soundcloud = is_soundcloud(url)
+    sc_auth = soundcloud_auth if on_soundcloud else None
+    try:
+        options = ydl_options(
+            workdir, cache_dir, max_bytes, hook, impersonate_for(url), prefer, extractors_for(url),
+            url=url, soundcloud_auth=sc_auth, allow_other_ext=allow_other_ext,
+        )
+    except ConfigError as e:
+        raise FetchFailed("error", str(e)) from None
+    ydl_logger: _YdlLogger = options["logger"]
+    redact = ydl_logger._redact
     with public_addresses_only(), ydl_class(options) as ydl:
         try:
             info = ydl.extract_info(url, download=False)
         except DownloadError as e:
-            raise FetchFailed(map_error(str(e)), clean_detail(str(e))) from None
+            raise FetchFailed(map_error(str(e)), clean_detail(str(e), redact=redact)) from None
         check_info(info, limits, server_hosts)
         _describe(info)
+        if on_soundcloud:
+            dl = _download_format(info)
+            if dl is not None:
+                log.info("Using SoundCloud original download (.%s)", dl.get("ext") or "?")
+            elif sc_auth is None and (
+                ydl_logger.saw_original_login_warning
+                or (info.get("downloadable") and info.get("has_downloads_left"))
+            ):
+                log.info("SoundCloud has an original download for this track; add a [soundcloud] login in config.toml to fetch it.")
         try:
             ydl.process_ie_result(info, download=True)
         except _TooBigError:
             state["too_big"] = True
         except DownloadError as e:
             if not state["too_big"]:
-                raise FetchFailed(map_error(str(e)), clean_detail(str(e))) from None
+                raise FetchFailed(map_error(str(e)), clean_detail(str(e), redact=redact)) from None
     if state["too_big"]:
         raise FetchFailed("too_big", f"the download is larger than the limit of {max_bytes} bytes")
 

@@ -51,7 +51,7 @@ By default, with no config file:
   link it picks goes through the allowlist like any other before it is fetched; one that is unavailable, live, too long or too big gives way to the next result (at most `max_candidates` per job, 3 by
   default), but a bot check stops the job. yt-dlp plugins stay off (`YTDLP_NO_PLUGINS`), whatever
   the config says.
-- Nothing is kept but the key.
+- Nothing is kept but the key (an optional SoundCloud login file is supplied and mounted read-only by the person).
 - The default image has no ffmpeg; a person who wants the `convert` step builds their own image (`examples/`).
 
 Always, for every source and step, built-in or not (`tastr_sorceress/pipeline.py`, `worker.py`):
@@ -77,6 +77,10 @@ Always, for every source and step, built-in or not (`tastr_sorceress/pipeline.py
   all but the length as the source read them from the page: a step can't change them. What a step calls the song goes
   beside them, as `tags`.
 - Temporary files are deleted after every job, whatever the outcome; only the `copy` step's folder keeps anything.
+- An optional `[soundcloud]` login (`cookies`, `oauth_token` or `oauth_token_file`) stays on the person's machine: it is
+  passed only to yt-dlp for `soundcloud.com` links (never for other sites or searches), cookies files are read into
+  memory and filtered to `soundcloud.com` so read-only mounts are never written to, and credentials are never logged or
+  passed to the Tastr site, plugins or sidecars.
 - Plugins never get the key. Plugins are found only through the `tastr_sorceress.sources` and
   `tastr_sorceress.steps` entry points and loaded only when the config names them; a name that isn't installed
   stops the helper at start.

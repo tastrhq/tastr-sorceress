@@ -101,10 +101,39 @@ MAX_SOCKET_PATH = 103  # bytes: the longest path of a Unix socket on macOS (Linu
 SIDECAR_TIMEOUT_S = 300  # how long one call may take, unless the config says otherwise
 MAX_SIDECAR_TIMEOUT_S = 3600
 
-TOP_KEYS = ("log_level", "sources", "steps", "max_candidates", "copy", "convert", "yt-dlp", "network", "plugins", "sidecars")
+TOP_KEYS = ("log_level", "sources", "steps", "max_candidates", "copy", "convert", "yt-dlp", "soundcloud", "network", "plugins", "sidecars")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 BITRATE_RE = re.compile(r"[1-9][0-9]{1,3}k")
 LOCAL_HOST_RE = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
+MAX_OAUTH_TOKEN = 4096
+
+
+def is_valid_oauth_token(value: object) -> bool:
+    """A non-empty printable SoundCloud OAuth token with no whitespace or control characters."""
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= MAX_OAUTH_TOKEN
+        and value.isprintable()
+        and not any(ch.isspace() for ch in value)
+    )
+
+
+@dataclass(frozen=True)
+class SoundCloudAuth:
+    """The person's own SoundCloud login, kept on this machine and sent only to soundcloud.com."""
+
+    cookies: str | None = None
+    oauth_token: str | None = None
+    oauth_token_file: str | None = None
+
+    def __repr__(self) -> str:
+        if self.cookies is not None:
+            return f"SoundCloudAuth(cookies={self.cookies!r})"
+        if self.oauth_token_file is not None:
+            return f"SoundCloudAuth(oauth_token_file={self.oauth_token_file!r})"
+        if self.oauth_token is not None:
+            return "SoundCloudAuth(oauth_token='***')"
+        return "SoundCloudAuth()"
 
 
 @dataclass(frozen=True)
@@ -129,6 +158,7 @@ class FetcherConfig:
     convert_bitrate: str | None = None
     ytdlp_prefer: str | None = None
     ytdlp_archive: bool = True  # [yt-dlp] archive: false turns off the Internet Archive fallback in search jobs
+    soundcloud: SoundCloudAuth | None = None
     max_candidates: int = DEFAULT_CANDIDATES
     # (host, port) pairs a plugin may reach although they resolve to private addresses; port None means any.
     local_hosts: frozenset[tuple[str, str | None]] = frozenset()
@@ -145,6 +175,8 @@ class FetcherConfig:
             options: dict[str, Any] = {"prefer": self.ytdlp_prefer} if self.ytdlp_prefer else {}
             if not self.ytdlp_archive:
                 options["archive"] = False
+            if self.soundcloud is not None:
+                options["soundcloud"] = self.soundcloud
             return options
         return dict(self.plugins.get(name, {}))
 
@@ -202,6 +234,7 @@ def parse_fetcher_config(raw: dict[str, Any]) -> FetcherConfig:
     copy = _table(raw, "copy", ("folder",))
     convert = _table(raw, "convert", ("format", "bitrate"))
     ytdlp = _table(raw, "yt-dlp", ("prefer", "archive"))
+    soundcloud_table = _table(raw, "soundcloud", ("cookies", "oauth_token", "oauth_token_file"))
     network = _table(raw, "network", ("local_hosts",))
     plugins = _plugin_tables(raw.get("plugins", {}), sources, steps)
 
@@ -241,6 +274,32 @@ def parse_fetcher_config(raw: dict[str, Any]) -> FetcherConfig:
             if not isinstance(ytdlp_archive, bool):
                 raise ConfigError("[yt-dlp] archive must be true or false")
 
+    soundcloud: SoundCloudAuth | None = None
+    if soundcloud_table:
+        if "yt-dlp" not in sources:
+            raise ConfigError('[soundcloud] is set but "yt-dlp" is not in sources')
+        set_keys = [k for k in ("cookies", "oauth_token", "oauth_token_file") if k in soundcloud_table]
+        if len(set_keys) > 1:
+            raise ConfigError("[soundcloud] takes at most one of cookies, oauth_token or oauth_token_file")
+        if "cookies" in soundcloud_table:
+            cookies = soundcloud_table["cookies"]
+            if not isinstance(cookies, str) or not cookies or not cookies.isprintable() or not os.path.isabs(cookies):
+                raise ConfigError('[soundcloud] cookies must be an absolute path such as "/data/soundcloud-cookies.txt"')
+            soundcloud = SoundCloudAuth(cookies=cookies)
+        elif "oauth_token_file" in soundcloud_table:
+            token_file = soundcloud_table["oauth_token_file"]
+            if (not isinstance(token_file, str) or not token_file or not token_file.isprintable()
+                    or not os.path.isabs(token_file)):
+                raise ConfigError('[soundcloud] oauth_token_file must be an absolute path such as "/run/secrets/soundcloud-token"')
+            soundcloud = SoundCloudAuth(oauth_token_file=token_file)
+        elif "oauth_token" in soundcloud_table:
+            token = soundcloud_table["oauth_token"]
+            if not is_valid_oauth_token(token):
+                raise ConfigError(
+                    f"[soundcloud] oauth_token must be a non-empty token with no whitespace (at most {MAX_OAUTH_TOKEN} characters)"
+                )
+            soundcloud = SoundCloudAuth(oauth_token=token)
+
     return FetcherConfig(
         log_level=log_level,
         sources=sources,
@@ -250,6 +309,7 @@ def parse_fetcher_config(raw: dict[str, Any]) -> FetcherConfig:
         convert_bitrate=convert_bitrate,
         ytdlp_prefer=ytdlp_prefer,
         ytdlp_archive=ytdlp_archive,
+        soundcloud=soundcloud,
         max_candidates=max_candidates,
         local_hosts=_local_hosts(network.get("local_hosts", [])),
         plugins=plugins,
