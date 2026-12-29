@@ -251,6 +251,39 @@ def test_cookie_filtering_keeps_only_soundcloud_and_strips_others(tmp_path):
         assert forbidden not in content
 
 
+@pytest.mark.parametrize(
+    "bad_line",
+    [
+        # More than 7 tab-separated fields
+        f".soundcloud.com\tTRUE\t/\tTRUE\t0\toauth_token\t{FAKE_TOKEN}\textra",
+        # Fewer than 7 tab-separated fields
+        f".soundcloud.com\tTRUE\t/\tTRUE\t0\t{FAKE_TOKEN}",
+        # Invalid expiry (non-numeric)
+        f".soundcloud.com\tTRUE\t/\tTRUE\tnot-a-number\toauth_token\t{FAKE_TOKEN}",
+        # Invalid boolean flag
+        f".soundcloud.com\tYES\t/\tTRUE\t0\toauth_token\t{FAKE_TOKEN}",
+        # Empty cookie name
+        f".soundcloud.com\tTRUE\t/\tTRUE\t0\t\t{FAKE_TOKEN}",
+        # Non-printable control character
+        f".soundcloud.com\tTRUE\t/\tTRUE\t0\toauth_token\t{FAKE_TOKEN}\x00",
+    ],
+)
+def test_malformed_soundcloud_cookie_entries_rejected_without_leaking_secret(tmp_path, bad_line):
+    path = _write_cookies(tmp_path, [bad_line])
+    with pytest.raises(ConfigError, match="malformed SoundCloud cookie entry on line 2") as exc:
+        load_soundcloud_cookies(str(path))
+    assert FAKE_TOKEN not in str(exc.value)
+
+
+def test_lowercase_httponly_soundcloud_cookie_normalized_for_yt_dlp(tmp_path):
+    path = _write_cookies(tmp_path, [
+        f"#httponly_.soundcloud.com\tTRUE\t/\tTRUE\t1735689600.5\toauth_token\t{FAKE_TOKEN}",
+        ".example.com\tBAD\tBROKEN\tLINE",  # malformed non-SoundCloud line is ignored silently
+    ])
+    stream = load_soundcloud_cookies(str(path))
+    assert f"#HttpOnly_.soundcloud.com\tTRUE\t/\tTRUE\t1735689600.5\toauth_token\t{FAKE_TOKEN}" in stream.getvalue()
+
+
 def test_real_yt_dlp_loads_filtered_stringio_cookies_without_touching_readonly_file(tmp_path):
     import yt_dlp
 
@@ -462,7 +495,35 @@ def test_yt_dlp_source_and_build_pipeline_wiring(tmp_path):
     pipe_copy = build_pipeline(cfg_copy, fetcher=recording_fetcher)
     assert pipe_copy.sources[0][1].allow_other_ext is False
 
-    # Convert step (or any non-copy step) sets allow_other_ext=True.
+    # A non-converting plugin step (like a tagger/checker) must also keep allow_other_ext=False.
+    class NoOpStep:
+        def __init__(self, options):
+            pass
+
+        def run(self, fetched, job, log):
+            return fetched
+
+    cfg_plugin_step = parse_fetcher_config({
+        "steps": ["check-length"],
+        "soundcloud": {"oauth_token": FAKE_TOKEN},
+    })
+    from unittest.mock import patch as mock_patch
+
+    with mock_patch("tastr_sorceress.pipeline.make_plugin", return_value=NoOpStep({})):
+        pipe_plugin = build_pipeline(cfg_plugin_step, fetcher=recording_fetcher)
+    assert pipe_plugin.sources[0][1].allow_other_ext is False
+
+    # The built-in convert step explicitly enables allow_other_ext=True.
+    cfg_convert = parse_fetcher_config({
+        "steps": ["convert"],
+        "convert": {"format": "flac"},
+        "soundcloud": {"oauth_token": FAKE_TOKEN},
+    })
+    with mock_patch("tastr_sorceress.builtin.shutil.which", return_value="/usr/bin/ffmpeg"):
+        pipe_convert = build_pipeline(cfg_convert, fetcher=recording_fetcher)
+    assert pipe_convert.sources[0][1].allow_other_ext is True
+
+    # Convert step sets allow_other_ext=True and scopes it to SoundCloud links only.
     src_with_convert = YtDlpSource(
         {"soundcloud": SoundCloudAuth(oauth_token=FAKE_TOKEN)},
         fetcher=recording_fetcher,

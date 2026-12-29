@@ -514,10 +514,10 @@ def build_pipeline(config: FetcherConfig | None = None, *, cache_dir: str | None
             if sidecar is not None:
                 plugin = SidecarSource(name, sidecar, config.max_candidates)
             elif name == "yt-dlp":
-                # Allow non-SITE_EXTS originals (such as .aiff) only when a step other than `copy` may convert them.
+                # Allow non-SITE_EXTS originals (such as .aiff) only when the `convert` step is configured to convert them.
                 plugin = YtDlpSource(options, fetcher=fetcher, cache_dir=cache_dir, search=search,
                                      max_candidates=config.max_candidates,
-                                     allow_other_ext=any(s != "copy" for s in config.steps))
+                                     allow_other_ext="convert" in config.steps)
             else:
                 plugin = make_plugin("source", name, options)
             sources.append((name, plugin))

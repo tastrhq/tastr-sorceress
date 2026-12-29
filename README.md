@@ -166,7 +166,7 @@ To fetch those original files with your own SoundCloud account, add a `[soundclo
 - `oauth_token` — your SoundCloud OAuth token directly in `config.toml`.
 
 When a login is set, the helper prefers SoundCloud's original `download` format if it is a type the site takes (or any
-type when a step such as `convert` can convert it), and falls back to the usual stream otherwise. Your SoundCloud login
+type when the `convert` step is configured), and falls back to the usual stream otherwise. Your SoundCloud login
 stays on your machine: it is sent only on `soundcloud.com` links (never for YouTube, Bandcamp, Mixcloud, Archive.org
 or searches), never logged or printed by `status`, and never passed to the Tastr site, plugins or sidecars.
 

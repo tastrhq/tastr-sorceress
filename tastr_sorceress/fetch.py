@@ -61,6 +61,7 @@ MAX_COOKIES_BYTES = 1 << 20  # 1 MiB
 MAX_TOKEN_FILE_BYTES = 16 * 1024  # 16 KiB
 _HTTPONLY_PREFIX = "#HttpOnly_"
 _NETSCAPE_HEADER = re.compile(r"#( Netscape)? HTTP Cookie File")
+_COOKIE_EXPIRES = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _ORIGINAL_REGISTERED_ONLY = "original download format is only available for registered users"
 
 DEFAULT_LIMITS = {"max_seconds": 10800, "max_bytes": 1 << 30, "part_bytes": 32 << 20}
@@ -116,14 +117,17 @@ def load_soundcloud_cookies(path: str) -> io.StringIO:
     if not lines or not _NETSCAPE_HEADER.match(lines[0]):
         raise ConfigError(f"[soundcloud] cookies file {path} does not look like a Netscape cookies.txt file")
     kept: list[str] = []
-    for line in lines:
+    for lineno, line in enumerate(lines, start=1):
         stripped = line.strip()
         if not stripped:
             kept.append("")
             continue
+        httponly = False
         if line.startswith(_HTTPONLY_PREFIX):
+            httponly = True
             body = line[len(_HTTPONLY_PREFIX):]
         elif stripped.lower().startswith(_HTTPONLY_PREFIX.lower()):
+            httponly = True
             body = stripped[len(_HTTPONLY_PREFIX):]
         elif stripped.startswith("#"):
             kept.append(line)
@@ -131,11 +135,25 @@ def load_soundcloud_cookies(path: str) -> io.StringIO:
         else:
             body = line
         parts = body.split("\t")
-        if len(parts) < 7:
+        domain = parts[0].strip().lower().lstrip(".").rstrip(".") if parts else ""
+        if not (domain and _match(domain, ["soundcloud.com"])):
             continue
-        domain = parts[0].strip().lower().lstrip(".").rstrip(".")
-        if domain and _match(domain, ["soundcloud.com"]):
-            kept.append(line)
+        # Validate every field before passing to yt-dlp: yt-dlp's cookie loader prints malformed raw lines
+        # straight to stderr (bypassing _YdlLogger), which would leak credentials.
+        if (
+            len(parts) != 7
+            or parts[1].upper() not in ("TRUE", "FALSE")
+            or not parts[2]
+            or parts[3].upper() not in ("TRUE", "FALSE")
+            or (parts[4] != "" and not _COOKIE_EXPIRES.fullmatch(parts[4]))
+            or not parts[5]
+            or any(not ch.isprintable() for ch in body.replace("\t", ""))
+        ):
+            raise ConfigError(
+                f"[soundcloud] cookies file {path} has a malformed SoundCloud cookie entry on line {lineno}"
+            )
+        normalized = f"{_HTTPONLY_PREFIX}{body}" if httponly else body
+        kept.append(normalized)
     return io.StringIO("\n".join(kept) + "\n")
 
 
