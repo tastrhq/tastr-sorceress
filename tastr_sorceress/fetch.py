@@ -571,6 +571,18 @@ def _download_format(info: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _clear_soundcloud_auth_cache() -> None:
+    """Clear yt-dlp's class-level SoundCloud Authorization header so rotated tokens/cookies always take effect
+    and no credential outlives a fetch."""
+    try:
+        from yt_dlp.extractor.soundcloud import SoundcloudBaseIE
+    except Exception:
+        return
+    headers = getattr(SoundcloudBaseIE, "_HEADERS", None)
+    if isinstance(headers, dict):
+        headers.pop("Authorization", None)
+
+
 def fetch(
     url: str,
     limits: dict[str, int],
@@ -621,29 +633,35 @@ def fetch(
         raise FetchFailed("error", str(e)) from None
     ydl_logger: _YdlLogger = options["logger"]
     redact = ydl_logger._redact
-    with public_addresses_only(), ydl_class(options) as ydl:
-        try:
-            info = ydl.extract_info(url, download=False)
-        except DownloadError as e:
-            raise FetchFailed(map_error(str(e)), clean_detail(str(e), redact=redact)) from None
-        check_info(info, limits, server_hosts)
-        _describe(info)
-        if on_soundcloud:
-            dl = _download_format(info)
-            if dl is not None:
-                log.info("Using SoundCloud original download (.%s)", dl.get("ext") or "?")
-            elif sc_auth is None and (
-                ydl_logger.saw_original_login_warning
-                or (info.get("downloadable") and info.get("has_downloads_left"))
-            ):
-                log.info("SoundCloud has an original download for this track; add a [soundcloud] login in config.toml to fetch it.")
-        try:
-            ydl.process_ie_result(info, download=True)
-        except _TooBigError:
-            state["too_big"] = True
-        except DownloadError as e:
-            if not state["too_big"]:
+    if on_soundcloud:
+        _clear_soundcloud_auth_cache()
+    try:
+        with public_addresses_only(), ydl_class(options) as ydl:
+            try:
+                info = ydl.extract_info(url, download=False)
+            except DownloadError as e:
                 raise FetchFailed(map_error(str(e)), clean_detail(str(e), redact=redact)) from None
+            check_info(info, limits, server_hosts)
+            _describe(info)
+            if on_soundcloud:
+                dl = _download_format(info)
+                if dl is not None:
+                    log.info("Using SoundCloud original download (.%s)", dl.get("ext") or "?")
+                elif sc_auth is None and (
+                    ydl_logger.saw_original_login_warning
+                    or (info.get("downloadable") and info.get("has_downloads_left"))
+                ):
+                    log.info("SoundCloud has an original download for this track; add a [soundcloud] login in config.toml to fetch it.")
+            try:
+                ydl.process_ie_result(info, download=True)
+            except _TooBigError:
+                state["too_big"] = True
+            except DownloadError as e:
+                if not state["too_big"]:
+                    raise FetchFailed(map_error(str(e)), clean_detail(str(e), redact=redact)) from None
+    finally:
+        if on_soundcloud:
+            _clear_soundcloud_auth_cache()
     if state["too_big"]:
         raise FetchFailed("too_big", f"the download is larger than the limit of {max_bytes} bytes")
 

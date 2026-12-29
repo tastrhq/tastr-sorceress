@@ -732,3 +732,50 @@ def test_no_token_leak_in_logs_errors_status_or_site_reports(tmp_path, monkeypat
             )
     assert FAKE_TOKEN not in exc2.value.detail
     assert all(FAKE_TOKEN not in r.getMessage() for r in caplog.records)
+
+
+def test_soundcloud_extractor_cached_auth_cleared_between_fetches(tmp_path):
+    """Rotating oauth_token_file takes effect immediately because SoundcloudBaseIE._HEADERS is cleared around fetches."""
+    from yt_dlp.extractor.soundcloud import SoundcloudBaseIE
+
+    tok_file = tmp_path / "sc.tok"
+    tok_file.write_text("first-tok\n")
+    seen_before: list[dict[str, str]] = []
+    seen_passwords: list[str | None] = []
+
+    class CachingYdl:
+        def __init__(self, options):
+            self.options = options
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download):
+            seen_before.append(dict(SoundcloudBaseIE._HEADERS))
+            seen_passwords.append(self.options.get("password"))
+            # Simulate yt-dlp's SoundcloudBaseIE._verify_oauth_token mutating the class dict.
+            SoundcloudBaseIE._HEADERS["Authorization"] = f"OAuth {self.options['password']}"
+            return {"id": "sc1", "extractor": "soundcloud", "title": "Song", "duration": 60.0,
+                    "uploader": "Artist", "webpage_url": url, "format_id": "download", "ext": "wav"}
+
+        def process_ie_result(self, info, download):
+            p = self.options["outtmpl"]["default"].replace("%(ext)s", "wav")
+            with open(p, "wb") as f:
+                f.write(b"RIFF" + b"0" * 32)
+
+    auth = SoundCloudAuth(oauth_token_file=str(tok_file))
+    w1, w2 = tmp_path / "w1", tmp_path / "w2"
+    w1.mkdir()
+    w2.mkdir()
+    fetch("https://soundcloud.com/a/b", dict(DEFAULT_LIMITS), str(w1), ydl_class=CachingYdl, soundcloud_auth=auth)
+    assert "Authorization" not in SoundcloudBaseIE._HEADERS
+
+    # Rotate token on disk: second fetch sees an empty Authorization header and uses the new token.
+    tok_file.write_text("second-tok\n")
+    fetch("https://soundcloud.com/a/b", dict(DEFAULT_LIMITS), str(w2), ydl_class=CachingYdl, soundcloud_auth=auth)
+    assert "Authorization" not in SoundcloudBaseIE._HEADERS
+    assert seen_before == [{}, {}]
+    assert seen_passwords == ["first-tok", "second-tok"]
