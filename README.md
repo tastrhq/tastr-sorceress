@@ -180,6 +180,10 @@ and say a declared licence governs its item: what you fetch from it is yours to 
 If that result can't be fetched (it is gone, live, too long or too big), the helper goes on to the next one by the same
 rules. When YouTube asks it to prove it isn't a bot it stops, since the next result would meet the same question.
 
+A search job can also carry upgrade hints: `exclude_urls` skips uploads the track already came from (matching variant
+links for the same upload), and `prefer_quality = "lossless"` checks the Internet Archive before YouTube (when
+`archive.org` is allowed) and prefers FLAC or WAV over lossy streams.
+
 ### When a find is the wrong song
 
 A step can check the file and turn it down, for example because its length or its sound doesn't match the track. The

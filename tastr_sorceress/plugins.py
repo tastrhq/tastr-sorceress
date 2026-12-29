@@ -84,6 +84,7 @@ import logging
 from dataclasses import dataclass, field
 from importlib import metadata
 from typing import Any, Callable, Iterable, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 from .config import ConfigError
 
@@ -91,6 +92,9 @@ log = logging.getLogger(__name__)
 
 SOURCE_GROUP = "tastr_sorceress.sources"
 STEP_GROUP = "tastr_sorceress.steps"
+MAX_EXCLUDE_URLS = 20
+MAX_EXCLUDE_URL_LEN = 2048
+PREFER_QUALITIES = ("high", "lossless")
 
 # The reasons the site understands in a failure report (docs/api.md).
 REASONS = ("bot_check", "unavailable", "too_long", "too_big", "not_allowed", "live", "playlist", "error")
@@ -140,8 +144,10 @@ class Job:
     `url` has already passed the allowlist. In a search job (`search` is True: the site had no link) it is None for a
     source's `candidates` and `fetch_candidate`, the link the helper's YouTube search found for a source with only
     `fetch`, and the link the file came from for a step. `limits` holds `max_seconds`, `max_bytes` and `part_bytes`. `hints` may hold `title`,
-    `artist`, `words` (strings: the person's extra search words, such as "extended mix") and `duration_s` (a
-    number), for sources that search by song; any of them can be missing. `allow_hosts` is the site's allowlist
+    `artist`, `words` (strings: the person's extra search words, such as "extended mix"), `duration_s` (a
+    number), `exclude_urls` (list of `https://` links to skip in a search, such as an upload the track already came
+    from) and `prefer_quality` (`"high"` or `"lossless"`), for sources that search by song; any of them can be
+    missing. `allow_hosts` is the site's allowlist
     for this job."""
 
     id: str
@@ -220,6 +226,35 @@ def clean_hints(raw: object) -> dict[str, Any]:
     duration = raw.get("duration_s")
     if isinstance(duration, (int, float)) and not isinstance(duration, bool) and duration > 0:
         hints["duration_s"] = duration
+    raw_exclude = raw.get("exclude_urls")
+    if isinstance(raw_exclude, (list, tuple)):
+        seen: set[str] = set()
+        urls: list[str] = []
+        for item in raw_exclude:
+            if not isinstance(item, str) or not item.isprintable():
+                continue
+            url = item.strip()
+            if (not url or len(url) > MAX_EXCLUDE_URL_LEN or not url.startswith("https://")
+                    or "\\" in url or any(ch.isspace() for ch in url)):
+                continue
+            try:
+                parts = urlsplit(url)
+            except ValueError:
+                continue
+            if parts.scheme != "https" or not parts.hostname:
+                continue
+            if url not in seen:
+                seen.add(url)
+                urls.append(url)
+                if len(urls) == MAX_EXCLUDE_URLS:
+                    break
+        if urls:
+            hints["exclude_urls"] = urls
+    quality = raw.get("prefer_quality")
+    if isinstance(quality, str):
+        normalized = quality.strip().lower()
+        if normalized in PREFER_QUALITIES:
+            hints["prefer_quality"] = normalized
     return hints
 
 
