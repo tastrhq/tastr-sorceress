@@ -410,6 +410,22 @@ def test_a_plugin_sees_the_same_in_a_sidecar_as_inside_the_helper(serve, folder,
     assert (its_fetch, its_step) == (fetch, step)
 
 
+def test_upgrade_hints_survive_sidecar_roundtrip(serve, folder, notes, tmp_path):
+    """exclude_urls and prefer_quality reach plugins running in serve-plugins unchanged."""
+    serve()
+    hints = {
+        "title": "A söng",
+        "artist": "Band",
+        "duration_s": 201,
+        "exclude_urls": ["https://youtu.be/abc12345678", "https://archive.org/details/lumen-park"],
+        "prefer_quality": "lossless",
+    }
+    outcome(build(config(notes, "looks", "looks", **sidecar(folder))), tmp_path / "out", hints=hints)
+    seen = [json.loads(line[4:]) for line in notes.read_text().splitlines() if line.startswith("saw ")]
+    assert len(seen) == 2
+    assert all(call["job"]["hints"] == hints for call in seen)
+
+
 def test_a_whole_job(serve, folder, notes, site, settings, make_worker, caplog):
     """From the site's job to the upload, with the plugin's own log lines in the job's log."""
     caplog.set_level(logging.INFO)

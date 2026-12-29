@@ -185,6 +185,104 @@ def test_prefer_m4a_changes_only_the_format(tmp_path):
     assert m4a["postprocessors"] == [] and m4a["allowed_extractors"] == plain["allowed_extractors"]
 
 
+def test_prefer_quality_lossless_uses_lossless_format_over_prefer_m4a(tmp_path):
+    from yt_dlp.utils import DownloadError
+
+    from tastr_sorceress.fetch import DEFAULT_LIMITS, LOSSLESS_FORMAT, FetchFailed, fetch
+
+    lossless = ydl_options(str(tmp_path), None, 1 << 30, lambda d: None, prefer="m4a", prefer_quality="lossless")
+    high = ydl_options(str(tmp_path), None, 1 << 30, lambda d: None, prefer="m4a", prefer_quality="high")
+    high_plain = ydl_options(str(tmp_path), None, 1 << 30, lambda d: None, prefer_quality="high")
+    assert lossless["format"] == LOSSLESS_FORMAT == "bestaudio[ext=flac]/bestaudio[ext=wav]/bestaudio/best"
+    assert high["format"] == "bestaudio[ext=m4a]/bestaudio/best"
+    assert high_plain["format"] == "bestaudio/best"
+
+    seen = []
+
+    class Ydl:
+        def __init__(self, options):
+            seen.append(options)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download):
+            raise DownloadError("stop")
+
+    with pytest.raises(FetchFailed):
+        fetch("https://archive.org/details/lumen-park", dict(DEFAULT_LIMITS), str(tmp_path),
+              ydl_class=Ydl, prefer="m4a", prefer_quality="lossless")
+    assert seen[0]["format"] == LOSSLESS_FORMAT
+
+
+def test_clean_hints_upgrade_fields():
+    from tastr_sorceress.plugins import clean_hints
+
+    valid = "https://youtu.be/abc12345678"
+    other = "https://archive.org/details/lumen-park"
+    raw = {
+        "title": "Lumen Park",
+        "exclude_urls": [
+            f"  {valid}  ",
+            valid,  # duplicate
+            "http://youtu.be/abc12345678",  # non-https
+            "ftp://example.com/a",
+            "https://",  # no host
+            "https://youtu.be/with space",  # internal whitespace
+            "https://youtu.be/with\ttab",  # control / whitespace
+            "\nhttps://youtu.be/abc12345678",  # control char
+            "https://youtu.be/with\\slash",  # backslash
+            "https://youtu.be/ctrl\x00char",  # control char
+            "https://example.com/" + "a" * 2040,  # > 2048 chars
+            123,
+            None,
+            {"url": valid},
+            other,
+        ],
+        "prefer_quality": "  LOSSLESS  ",
+    }
+    cleaned = clean_hints(raw)
+    assert cleaned == {"title": "Lumen Park", "exclude_urls": [valid, other], "prefer_quality": "lossless"}
+
+    # cap at 20 unique entries, preserving order
+    many = [f"https://youtu.be/vid{n:08d}" for n in range(25)]
+    many_with_dups = [many[0], many[1], many[0], *many[2:]]
+    assert clean_hints({"exclude_urls": many_with_dups})["exclude_urls"] == many[:20]
+
+    # empty / invalid values omit the keys
+    assert clean_hints({"exclude_urls": [], "prefer_quality": "medium"}) == {}
+    assert clean_hints({"exclude_urls": "https://youtu.be/abc12345678", "prefer_quality": True}) == {}
+    assert clean_hints({"exclude_urls": ["http://only-http.example"], "prefer_quality": 1}) == {}
+    assert clean_hints({"prefer_quality": "High"}) == {"prefer_quality": "high"}
+
+
+def test_sidecar_job_roundtrip_preserves_upgrade_hints():
+    import json
+
+    from tastr_sorceress import serve, sidecar
+    from tastr_sorceress.plugins import Job
+
+    original = Job(
+        id="job-9",
+        url=None,
+        search=True,
+        limits={"max_seconds": 600, "max_bytes": 1000, "part_bytes": 5 << 20},
+        hints={
+            "title": "Lumen Park",
+            "artist": "Lumen",
+            "exclude_urls": ["https://youtu.be/abc12345678", "https://archive.org/details/lumen-park"],
+            "prefer_quality": "lossless",
+        },
+        allow_hosts=("youtube.com", "archive.org"),
+    )
+    wire = json.loads(json.dumps(sidecar._job(original)))
+    rebuilt = serve._job(wire)
+    assert rebuilt.hints == original.hints
+
+
 def test_backoff_grows_and_caps():
     b = Backoff(base=5, cap=300)
     delays = [b.next_delay() for _ in range(10)]
