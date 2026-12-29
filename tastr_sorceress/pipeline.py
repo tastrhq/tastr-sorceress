@@ -45,7 +45,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator
 
 from .config import DEFAULT_CANDIDATES, FetcherConfig
-from .fetch import clean_name, fetch, pick_info, public_addresses_only, url_allowed
+from .fetch import SITE_EXTS, clean_name, fetch, pick_info, public_addresses_only, url_allowed
 from .plugins import (REASONS, Candidate, Fetched, FetchFailed, Job, JobWarning, NotFound, TryNext,
                       gives_candidates, make_plugin)
 from .search import SongSearch, clock
@@ -53,9 +53,6 @@ from .sidecar import (START_WAIT_S, Sidecar, SidecarSource, SidecarStep, begin_j
                       start_sidecars)
 
 log = logging.getLogger(__name__)
-
-# The file types the site takes (docs/api.md).
-SITE_EXTS = ("webm", "m4a", "mp4", "opus", "ogg", "mp3", "aac", "flac", "wav")
 
 # The limits on warnings (docs/api.md).
 MAX_WARNINGS = 10
@@ -517,8 +514,10 @@ def build_pipeline(config: FetcherConfig | None = None, *, cache_dir: str | None
             if sidecar is not None:
                 plugin = SidecarSource(name, sidecar, config.max_candidates)
             elif name == "yt-dlp":
+                # Allow non-SITE_EXTS originals (such as .aiff) only when the `convert` step is configured to convert them.
                 plugin = YtDlpSource(options, fetcher=fetcher, cache_dir=cache_dir, search=search,
-                                     max_candidates=config.max_candidates)
+                                     max_candidates=config.max_candidates,
+                                     allow_other_ext="convert" in config.steps)
             else:
                 plugin = make_plugin("source", name, options)
             sources.append((name, plugin))

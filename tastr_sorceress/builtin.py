@@ -12,8 +12,8 @@ import unicodedata
 from typing import Any, Callable, Iterator
 
 from . import archive
-from .config import DEFAULT_CANDIDATES, PREFER_CHOICES, ConfigError
-from .fetch import fetch
+from .config import DEFAULT_CANDIDATES, PREFER_CHOICES, ConfigError, SoundCloudAuth
+from .fetch import check_soundcloud_auth, fetch, is_soundcloud
 from .plugins import Candidate, Fetched, FetchFailed, Job, NotFound, TryNext
 from .search import SongSearch
 
@@ -32,14 +32,22 @@ class YtDlpSource:
 
     def __init__(self, options: dict[str, Any] | None = None, *, fetcher: Callable[..., Fetched] = fetch,
                  cache_dir: str | None = None, search: SongSearch | None = None,
-                 max_candidates: int = DEFAULT_CANDIDATES, archive_finder: Callable[..., Iterator[Candidate]] = archive.find_items):
+                 max_candidates: int = DEFAULT_CANDIDATES,
+                 archive_finder: Callable[..., Iterator[Candidate]] = archive.find_items,
+                 allow_other_ext: bool = False):
         options = dict(options or {})
         self.prefer = options.pop("prefer", None)
         self.archive = options.pop("archive", True)
+        self.soundcloud = options.pop("soundcloud", None)
         if options:
-            raise ConfigError("yt-dlp takes only the options prefer and archive")
+            raise ConfigError("yt-dlp takes only the options prefer, archive and soundcloud")
         if not isinstance(self.archive, bool):
             raise ConfigError("[yt-dlp] archive must be true or false")
+        if self.soundcloud is not None:
+            if not isinstance(self.soundcloud, SoundCloudAuth):
+                raise ConfigError("[soundcloud] must be a SoundCloudAuth")
+            check_soundcloud_auth(self.soundcloud)
+        self.allow_other_ext = bool(allow_other_ext)
         self.max_candidates = max_candidates
         self.archive_finder = archive_finder
         if self.prefer is not None and self.prefer not in PREFER_CHOICES:
@@ -110,6 +118,10 @@ class YtDlpSource:
         prefer_quality = job.hints.get("prefer_quality")
         if prefer_quality:
             extra["prefer_quality"] = prefer_quality
+        if self.soundcloud is not None and is_soundcloud(url):
+            extra["soundcloud_auth"] = self.soundcloud
+            if self.allow_other_ext:
+                extra["allow_other_ext"] = True
         return self.fetcher(url, job.limits, workdir, server_hosts=hosts, cache_dir=self.cache_dir, **extra)
 
 

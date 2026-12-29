@@ -121,6 +121,16 @@ format = "flac"
 # prefer = "m4a"
 # archive = false
 
+# Your own SoundCloud login, to fetch the artist's original download file (often WAV or FLAC) when a
+# SoundCloud track has downloads enabled. Set at most one of cookies, oauth_token or oauth_token_file.
+# Mount a Netscape cookies.txt file read-only; the helper reads only soundcloud.com cookies into memory
+# and never writes the file back. Sent only to soundcloud.com, never logged, and never shared with the
+# Tastr site, plugins or sidecars.
+# [soundcloud]
+# cookies = "/data/soundcloud-cookies.txt"
+# oauth_token_file = "/run/secrets/soundcloud-oauth-token"
+# oauth_token = "..."
+
 # Hosts on your own network that a plugin may reach, such as a Lidarr or slskd server or a NAS.
 # Everything else that resolves to a private or local address stays off limits, and yt-dlp never gets
 # an exemption. "name" allows any port; "name:port" or "address:port" only that port.
@@ -139,6 +149,26 @@ local_hosts = ["lidarr.lan", "192.168.1.20:8686"]
 A step that fails, or a source that fails in a way other than "not found", fails the job, and the site shows why. A
 step can also turn a file down as the wrong song: then the helper tries the next find
 ([below](#when-a-find-is-the-wrong-song)).
+
+### SoundCloud original files
+
+Some SoundCloud tracks have artist-enabled downloads (often the original WAV or FLAC file), which SoundCloud only
+serves to signed-in listeners. Without `[soundcloud]` in `config.toml`, the helper fetches SoundCloud's usual stream
+and notes in the job log when a track has an original download available.
+
+To fetch those original files with your own SoundCloud account, add a `[soundcloud]` table with one of:
+
+- `cookies` — the absolute path to a Netscape `cookies.txt` file, mounted read-only (for example
+  `- ./soundcloud-cookies.txt:/data/soundcloud-cookies.txt:ro`). On each SoundCloud fetch the helper reads the file
+  into memory, strips every cookie that isn't for `soundcloud.com`, and hands yt-dlp an in-memory stream so the file on
+  disk is never written to.
+- `oauth_token_file` — the absolute path to a file holding your SoundCloud OAuth token (such as a Docker secret).
+- `oauth_token` — your SoundCloud OAuth token directly in `config.toml`.
+
+When a login is set, the helper prefers SoundCloud's original `download` format if it is a type the site takes (or any
+type when the `convert` step is configured), and falls back to the usual stream otherwise. Your SoundCloud login
+stays on your machine: it is sent only on `soundcloud.com` links (never for YouTube, Bandcamp, Mixcloud, Archive.org
+or searches), never logged or printed by `status`, and never passed to the Tastr site, plugins or sidecars.
 
 ### Following a job
 
@@ -326,8 +356,8 @@ This is the only place the helper uses plain `http://`, and only because nothing
   loopback or link-local address. That includes the requests where yt-dlp imitates a browser (with curl_cffi, which
   some sites such as Bandcamp require): the helper looks the address up and checks it, and curl uses only that address. Bandcamp links
   are fetched imitating Firefox (yt-dlp's `--impersonate firefox`).
-- **Nothing kept.** Audio is deleted as soon as it's uploaded or fails; the only file it keeps is its key (unless
-  you turn on the copy step).
+- **Nothing kept.** Audio is deleted as soon as it's uploaded or fails; the only file it keeps is its key (plus any
+  read-only config or SoundCloud login file you mount yourself, and the copy step's folder if you turn it on).
 - **Hardened container.** It runs as a non-root user with a read-only root filesystem, no capabilities and
   `no-new-privileges`. No ffmpeg: audio stays in the format the music site serves (unless you build your own image
   for the convert step).
