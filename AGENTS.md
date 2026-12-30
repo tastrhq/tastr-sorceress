@@ -26,6 +26,14 @@ account on a Tastr site. The only interface to the site is the HTTP API in [docs
 - Never commit secrets, keys, tokens or real people's emails. Tests use made-up keys and example.com addresses.
 - Before pushing, check that `origin` is `TastrHq/tastr-sorceress`.
 
+## Writing
+
+- Write every text people read (docs, the README, error and log messages, release notes, pull request text) with the
+  `writing-clearly-and-concisely` skill. Claude Code lists it among its skills, other agents find it in the shared
+  skills folder (`.agents/skills`), and the original is in
+  [softaworks/agent-toolkit](https://github.com/softaworks/agent-toolkit). If you can't load it, write plain words in
+  short full sentences and say so in the pull request.
+
 ## Rules for the helper
 
 The person can change how their helper fetches with a config file: other sources, and steps that run on the file
