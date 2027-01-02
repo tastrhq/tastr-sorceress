@@ -2,7 +2,7 @@
 # yt-dlp itself is picked by the image workflow, which waits a few days before taking a new release.
 # image/lock.sh locks these together with yt-dlp and everything it needs, with hashes.
 pip==26.3.1
-deno==2.9.9
+deno==2.9.10
 # Only to build the helper's own wheel inside the image (pip's build isolation would fetch it
 # unchecked); the Dockerfile removes it again.
 setuptools==84.2.1
